@@ -946,18 +946,23 @@ bool CSLTradeManager::TryArm(const int dir, const SSLLevelSet &lv, const double 
 //+------------------------------------------------------------------+
 void CSLTradeManager::UpdatePendingLegs(const SSLLevelSet &lv, const double lastClose, const double atr, const double fraction)
   {
-   double pt = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
+   double pt      = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
+   double minMove = MathMax(pt * 0.5, SL_REPRICE_MIN_ATR * atr);
    for(int i = 0; i < ArraySize(m_legs); i++)
      {
       if(IsFinal(m_legs[i].state) || AnyFilled(m_legs[i]))
          continue;
+      double newLevel = (m_legs[i].dir > 0) ? lv.buyLevel : lv.sellLevel;
+      bool   newValid = (m_legs[i].dir > 0) ? lv.buyValid : lv.sellValid;
+      if(!newValid || MathAbs(newLevel - m_legs[i].level) < minMove)
+         continue;                                  // no new level: keep the orders until they expire
       SSLLegPlan   plan;
       string       why = "";
       ENUM_SL_SKIP cat = SKIP_LEVEL;
       if(!m_planner.Build(m_legs[i].dir, lv, lastClose, atr, AllowedLayers(i), plan, why, cat))
          continue;                                  // keep the existing orders until they expire
-      if(MathAbs(plan.l1Entry - m_legs[i].l1Entry) < pt * 0.5 && MathAbs(plan.sl - m_legs[i].sl0) < pt * 0.5)
-         continue;                                  // level unchanged
+      if(MathAbs(plan.level - m_legs[i].level) < pt * 0.5)
+         continue;                                  // level unchanged (ATR drift alone never moves orders)
       if(!SizePlan(plan, fraction, why, cat))
          continue;
 
@@ -1151,8 +1156,12 @@ void CSLTradeManager::ManageFilled(const int idx, const double atr, const dateti
             if(m_pos[p].sl == 0.0 || (target - m_pos[p].sl) * dir > pt * 0.5)
                if(m_om.ImproveSL(m_pos[p].ticket, dir, target, 0.0))
                  {
+                  m_pos[p].sl = target;
                   m_legs[idx].beDone = true;
                   SaveLeg(m_legs[idx]);
+                  SL_Log(StringFormat("S%s %s break-even (each): #%I64u SL -> %s", IntegerToString(m_legs[idx].id, 4, '0'),
+                                      SL_DirText(dir), m_pos[p].ticket,
+                                      DoubleToString(target, (int)SymbolInfoInteger(m_symbol, SYMBOL_DIGITS))));
                  }
            }
         }

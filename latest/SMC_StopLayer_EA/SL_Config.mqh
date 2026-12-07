@@ -14,6 +14,9 @@
 #define SMCSL_COMMENT_TAG   "SMCSL"
 //--- Number of layered stop orders per side of a signal.
 #define SL_LAYERS           5
+//--- Pending ladders follow a moved level only when it moved at least this many ATR
+//--- (a rolling range box shifts by a few points on most bars).
+#define SL_REPRICE_MIN_ATR  0.10
 //--- Session (kill zone) indexes.
 #define SL_KZ_ASIA          0
 #define SL_KZ_LONDON        1
