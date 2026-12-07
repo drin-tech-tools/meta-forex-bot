@@ -171,6 +171,9 @@ private:
    datetime          m_fillAt[2][AB_LAYERS];
    datetime          m_hold[2][AB_LAYERS];
    double            m_sl[2];
+   double            m_structSL[2];
+   double            m_structRisk[2];
+   double            m_initial[2][AB_LAYERS];
    bool              m_be[2];
    int               m_partial[2];
    datetime          m_lastModify[2];
@@ -197,7 +200,9 @@ private:
    bool              OpenLayer(const int dir, const int layer, const double atr, const double bid, const double ask);
    void              RefreshBasket(const int dir, const double atr);
    void              ManageOpen(const int dir, const double atr, const double bid, const double ask, const datetime now, const datetime barTime);
-   bool              CloseFraction(const int dir, const double fraction);
+   bool              ReduceTo(const int dir, const double keepFraction);
+   bool              SymbolBusy() const;
+   void              RememberStructRisk(const int dir);
    void              CloseSide(const int dir, const string why);
    void              ArmCrosses(const int dir, const double prev, const double cur);
    void              ArmIntrabar(const int dir, const double prev, const double live, const datetime now);
@@ -212,7 +217,7 @@ public:
    int               Init(const string symbol, const SABRSIConfig &cfg, CABOrderManager *om, CABRiskManager *risk);
    void              Deinit();
    void              Manage(const double atr, const double bid, const double ask, const datetime now,
-                            const datetime barTime, const bool newBar, const bool canOpen,
+                            const datetime barTime, const bool canOpen,
                             const bool blockBuy, const bool blockSell, const ENUM_AB_TREND m15Bias);
    bool              BlocksBreakout(const int dir) const;
    bool              HasOpen(const int dir) const;
@@ -249,6 +254,8 @@ CABRSILadder::CABRSILadder()
    for(int s = 0; s < 2; s++)
      {
       m_sl[s] = 0.0;
+      m_structSL[s] = 0.0;
+      m_structRisk[s] = 0.0;
       m_be[s] = false;
       m_partial[s] = 0;
       m_lastModify[s] = 0;
@@ -263,6 +270,7 @@ CABRSILadder::CABRSILadder()
          m_entry[s][i] = 0.0;
          m_lots[s][i] = 0.0;
          m_fillAt[s][i] = 0;
+         m_initial[s][i] = 0.0;
          m_hold[s][i] = 0;
         }
      }
@@ -303,6 +311,12 @@ void CABRSILadder::LoadFlags()
          m_be[s] = (GlobalVariableGet(be) > 0.5);
       if(GlobalVariableCheck(part))
          m_partial[s] = (int)GlobalVariableGet(part);
+      string risk = GV(side + "RK");
+      string ssl = GV(side + "SS");
+      if(GlobalVariableCheck(risk))
+         m_structRisk[s] = GlobalVariableGet(risk);
+      if(GlobalVariableCheck(ssl))
+         m_structSL[s] = GlobalVariableGet(ssl);
      }
   }
 
@@ -453,6 +467,8 @@ void CABRSILadder::Sync()
       m_ticket[s][k] = ticket;
       m_entry[s][k] = PositionGetDouble(POSITION_PRICE_OPEN);
       m_lots[s][k] = PositionGetDouble(POSITION_VOLUME);
+      if(m_initial[s][k] <= 0.0)
+         m_initial[s][k] = m_lots[s][k];
       m_fillAt[s][k] = (datetime)PositionGetInteger(POSITION_TIME);
       m_fired[s][k] = true;
       double sl = PositionGetDouble(POSITION_SL);
@@ -629,15 +645,54 @@ void CABRSILadder::RefreshBasket(const int dir, const double atr)
       return;
    int s = Side(dir);
    m_sl[s] = sl;
+   m_structSL[s] = sl;
    for(int i = 0; i < AB_LAYERS; i++)
      {
       if(m_ticket[s][i] == 0 || m_entry[s][i] <= 0.0)
          continue;
-      double mult = (m_cfg.tpMode == RSI_TP_PER_LAYER) ? m_cfg.tpR[i] : m_cfg.tpR[AB_LAYERS - 1];
-      double tp = AB_RSITP(dir, m_entry[s][i], sl, mult);
+      double tp = 0.0;
+      if(m_cfg.tpMode == RSI_TP_PER_LAYER)
+         tp = AB_RSITP(dir, m_entry[s][i], sl, m_cfg.tpR[i]);
       if(!m_om.SetSLTP(m_ticket[s][i], dir, sl, tp))
          AB_LogV(StringFormat("RSI %s L%d stop update skipped", AB_DirText(dir), i + 1));
      }
+   RememberStructRisk(dir);
+  }
+
+void CABRSILadder::RememberStructRisk(const int dir)
+  {
+   int s = Side(dir);
+   if(m_structSL[s] <= 0.0)
+      return;
+   double risk = BasketRisk(dir, m_structSL[s]);
+   if(risk <= 0.0)
+      return;
+   m_structRisk[s] = risk;
+   GlobalVariableSet(GV((dir > 0 ? "B" : "S") + "RK"), risk);
+   GlobalVariableSet(GV((dir > 0 ? "B" : "S") + "SS"), m_structSL[s]);
+  }
+
+bool CABRSILadder::SymbolBusy() const
+  {
+   if(m_om != NULL && m_om.IsHedging())
+      return(false);
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || !PositionSelectByTicket(ticket))
+         continue;
+      if(PositionGetString(POSITION_SYMBOL) == m_symbol)
+         return(true);
+     }
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = OrderGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if(OrderGetString(ORDER_SYMBOL) == m_symbol)
+         return(true);
+     }
+   return(false);
   }
 
 bool CABRSILadder::OpenLayer(const int dir, const int layer, const double atr, const double bid, const double ask)
@@ -672,8 +727,14 @@ bool CABRSILadder::OpenLayer(const int dir, const int layer, const double atr, c
       m_skip[s] = mwhy;
       return(false);
      }
-   double mult = (m_cfg.tpMode == RSI_TP_PER_LAYER) ? m_cfg.tpR[layer] : m_cfg.tpR[AB_LAYERS - 1];
-   double tp = AB_RSITP(dir, price, sl, mult);
+   if(SymbolBusy())
+     {
+      m_skip[s] = "netting account already has a position or pending on this symbol";
+      return(false);
+     }
+   double tp = 0.0;
+   if(m_cfg.tpMode == RSI_TP_PER_LAYER)
+      tp = AB_RSITP(dir, price, sl, m_cfg.tpR[layer]);
    string comment = StringFormat("SMCAB|RSI|%s|L%d", (dir > 0 ? "B" : "S"), layer + 1);
    ulong pos = m_om.SendMarket(dir, lot, sl, tp, comment);
    if(pos == 0)
@@ -687,6 +748,7 @@ bool CABRSILadder::OpenLayer(const int dir, const int layer, const double atr, c
    m_entry[s][layer] = price;
    m_lots[s][layer] = lot;
    m_fillAt[s][layer] = TimeCurrent();
+   m_initial[s][layer] = lot;
    SaveFlag(dir, layer);
    AB_Log(StringFormat("RSI FILL %s L%d  vol %.2f @ %s  SL %s  TP %s",
                        AB_DirText(dir), layer + 1, lot,
@@ -699,20 +761,41 @@ bool CABRSILadder::OpenLayer(const int dir, const int layer, const double atr, c
    return(true);
   }
 
-bool CABRSILadder::CloseFraction(const int dir, const double fraction)
+bool CABRSILadder::ReduceTo(const int dir, const double keepFraction)
   {
-   if(m_om == NULL || fraction <= 0.0)
+   if(m_om == NULL || keepFraction <= 0.0 || keepFraction >= 1.0)
       return(false);
    int s = Side(dir);
-   bool any = false;
+   bool saw = false;
    for(int i = 0; i < AB_LAYERS; i++)
      {
-      if(m_ticket[s][i] == 0)
+      ulong ticket = m_ticket[s][i];
+      if(ticket == 0)
          continue;
-      if(m_om.ClosePartial(m_ticket[s][i], m_lots[s][i] * fraction))
-         any = true;
+      if(!PositionSelectByTicket(ticket))
+        {
+         m_ticket[s][i] = 0;
+         continue;
+        }
+      saw = true;
+      double have = PositionGetDouble(POSITION_VOLUME);
+      double basis = (m_initial[s][i] > 0.0) ? m_initial[s][i] : have;
+      double keep = basis * keepFraction;
+      if(have <= keep + 1e-8)
+         continue;
+      if(!m_om.ClosePartial(ticket, have - keep))
+         return(false);
+      if(PositionSelectByTicket(ticket))
+        {
+         double left = PositionGetDouble(POSITION_VOLUME);
+         if(left > keep + 1e-8)
+            return(false);
+         m_lots[s][i] = left;
+        }
+      else
+         m_lots[s][i] = 0.0;
      }
-   return(any);
+   return(saw);
   }
 
 void CABRSILadder::CloseSide(const int dir, const string why)
@@ -736,7 +819,9 @@ void CABRSILadder::ManageOpen(const int dir, const double atr, const double bid,
       return;
    int s = Side(dir);
    double sl = (m_sl[s] > 0.0) ? m_sl[s] : AB_RSIStop(dir, Extreme(dir), atr, m_cfg.slAtr, Newest(dir), m_cfg.minSlAtr);
-   double risk = BasketRisk(dir, sl);
+   if(m_structRisk[s] <= 0.0 && !m_be[s] && m_structSL[s] > 0.0)
+      RememberStructRisk(dir);
+   double unit = (m_structRisk[s] > 0.0) ? m_structRisk[s] : BasketRisk(dir, (m_structSL[s] > 0.0 ? m_structSL[s] : sl));
    double profit = Floating(dir);
    double rsi = (m_cfg.trigger == RSI_TRIG_INTRABAR) ? m_live : m_closed;
 
@@ -748,29 +833,40 @@ void CABRSILadder::ManageOpen(const int dir, const double atr, const double bid,
          return;
         }
      }
-   if(m_cfg.tpMode == RSI_TP_BASKET && risk > 0.0)
+   if(m_cfg.tpMode == RSI_TP_BASKET && unit > 0.0)
      {
-      if(m_partial[s] < 1 && profit >= 1.0 * risk && CloseFraction(dir, 1.0 / 3.0))
+      bool attempted = false;
+      if(m_partial[s] < 1 && profit >= 1.0 * unit)
         {
-         m_partial[s] = 1;
-         GlobalVariableSet(GV((dir > 0 ? "B" : "S") + "P"), 1.0);
-         AB_Log(StringFormat("RSI %s basket partial at 1R", AB_DirText(dir)));
-         Sync();
+         attempted = true;
+         if(ReduceTo(dir, 2.0 / 3.0))
+           {
+            m_partial[s] = 1;
+            GlobalVariableSet(GV((dir > 0 ? "B" : "S") + "P"), 1.0);
+            AB_Log(StringFormat("RSI %s basket partial at 1R", AB_DirText(dir)));
+           }
         }
-      if(m_partial[s] == 1 && profit >= 2.0 * risk && CloseFraction(dir, 0.5))
-        {
-         m_partial[s] = 2;
-         GlobalVariableSet(GV((dir > 0 ? "B" : "S") + "P"), 2.0);
-         AB_Log(StringFormat("RSI %s basket partial at 2R", AB_DirText(dir)));
-         Sync();
-        }
-      if(m_partial[s] >= 2 && profit >= 3.0 * risk)
-        {
-         CloseSide(dir, "basket 3R");
+      else
+         if(m_partial[s] == 1 && profit >= 2.0 * unit)
+           {
+            attempted = true;
+            if(ReduceTo(dir, 1.0 / 3.0))
+              {
+               m_partial[s] = 2;
+               GlobalVariableSet(GV((dir > 0 ? "B" : "S") + "P"), 2.0);
+               AB_Log(StringFormat("RSI %s basket partial at 2R", AB_DirText(dir)));
+              }
+           }
+         else
+            if(m_partial[s] >= 2 && profit >= 3.0 * unit)
+              {
+               CloseSide(dir, "basket 3R");
+               return;
+              }
+      if(attempted)
          return;
-        }
      }
-   if(risk <= 0.0)
+   if(unit <= 0.0)
       return;
    long since = (long)now - (long)m_lastModify[s];
    if(m_lastModify[s] > 0 && since < m_cfg.modifyCooldownSec)
@@ -778,7 +874,7 @@ void CABRSILadder::ManageOpen(const int dir, const double atr, const double bid,
 
    bool want = false;
    double target = m_sl[s];
-   if(m_cfg.useBE && !m_be[s] && profit >= m_cfg.beTriggerR * risk)
+   if(m_cfg.useBE && !m_be[s] && profit >= m_cfg.beTriggerR * unit)
      {
       double pt = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
       double avg = AvgEntry(dir);
@@ -788,7 +884,7 @@ void CABRSILadder::ManageOpen(const int dir, const double atr, const double bid,
          want = true;
         }
      }
-   if(m_cfg.useTrail && profit >= m_cfg.trailStartR * risk)
+   if(m_cfg.useTrail && profit >= m_cfg.trailStartR * unit)
      {
       if(!m_cfg.trailOncePerBar || barTime != m_trailBar[s])
         {
@@ -816,7 +912,7 @@ void CABRSILadder::ManageOpen(const int dir, const double atr, const double bid,
    if(!moved)
       return;
    m_sl[s] = target;
-   if(m_cfg.useBE && !m_be[s] && profit >= m_cfg.beTriggerR * risk)
+   if(m_cfg.useBE && !m_be[s] && profit >= m_cfg.beTriggerR * unit)
      {
       m_be[s] = true;
       GlobalVariableSet(GV((dir > 0 ? "B" : "S") + "BE"), 1.0);
@@ -946,6 +1042,7 @@ void CABRSILadder::ResetCycle(const int dir, const double rsi)
       m_armed[s][i] = false;
       m_entry[s][i] = 0.0;
       m_lots[s][i] = 0.0;
+      m_initial[s][i] = 0.0;
       m_fillAt[s][i] = 0;
       SaveFlag(dir, i);
      }
@@ -954,14 +1051,18 @@ void CABRSILadder::ResetCycle(const int dir, const double rsi)
       m_be[s] = false;
       m_partial[s] = 0;
       m_sl[s] = 0.0;
+      m_structSL[s] = 0.0;
+      m_structRisk[s] = 0.0;
       GlobalVariableSet(GV((dir > 0 ? "B" : "S") + "BE"), 0.0);
       GlobalVariableSet(GV((dir > 0 ? "B" : "S") + "P"), 0.0);
+      GlobalVariableSet(GV((dir > 0 ? "B" : "S") + "RK"), 0.0);
+      GlobalVariableSet(GV((dir > 0 ? "B" : "S") + "SS"), 0.0);
       AB_Log(StringFormat("RSI %s cycle reset", AB_DirText(dir)));
      }
   }
 
 void CABRSILadder::Manage(const double atr, const double bid, const double ask, const datetime now,
-                          const datetime barTime, const bool newBar, const bool canOpen,
+                          const datetime barTime, const bool canOpen,
                           const bool blockBuy, const bool blockSell, const ENUM_AB_TREND m15Bias)
   {
    if(!m_enabled || !ReadRSI())
@@ -977,8 +1078,6 @@ void CABRSILadder::Manage(const double atr, const double bid, const double ask, 
    Sync();
    datetime rsiBar = iTime(m_symbol, TF(), 0);
    bool closedBar = (rsiBar > 0 && m_barTime > 0 && rsiBar != m_barTime);
-   if(newBar && TF() == (ENUM_TIMEFRAMES)_Period)
-      closedBar = true;
    if(rsiBar > 0)
       m_barTime = rsiBar;
    double signal = (m_cfg.trigger == RSI_TRIG_INTRABAR) ? m_live : m_closed;
@@ -1011,7 +1110,11 @@ void CABRSILadder::Manage(const double atr, const double bid, const double ask, 
 
 bool CABRSILadder::BlocksBreakout(const int dir) const
   {
-   if(!m_enabled || m_cfg.conflict != AB_CONFLICT_BLOCK)
+   if(!m_enabled)
+      return(false);
+   if(m_om != NULL && !m_om.IsHedging())
+      return(HasOpen(1) || HasOpen(-1));
+   if(m_cfg.conflict != AB_CONFLICT_BLOCK)
       return(false);
    return(HasOpen(-dir));
   }
@@ -1122,8 +1225,10 @@ string CABRSILadder::RiskText() const
    double sr = BasketRisk(-1, m_sl[1]);
    double bf = Floating(1);
    double sf = Floating(-1);
-   double bR = (br > 0.0) ? bf / br : 0.0;
-   double sR = (sr > 0.0) ? sf / sr : 0.0;
+   double bUnit = (m_structRisk[0] > 0.0) ? m_structRisk[0] : br;
+   double sUnit = (m_structRisk[1] > 0.0) ? m_structRisk[1] : sr;
+   double bR = (bUnit > 0.0) ? bf / bUnit : 0.0;
+   double sR = (sUnit > 0.0) ? sf / sUnit : 0.0;
    return(StringFormat("RSI P/L   : BUY %+.2f (%+.2fR, %.2f%%)  SELL %+.2f (%+.2fR, %.2f%%)",
                        bf, bR, 100.0 * br / eq, sf, sR, 100.0 * sr / eq));
   }
@@ -1178,10 +1283,13 @@ void CABRSILadder::Draw() const
          double level = (dir > 0) ? m_cfg.buyLevel[i] : m_cfg.sellLevel[i];
          AB_DrawText(base + "_T", when, m_entry[s][i], "RSI " + DoubleToString(level, 0), clr,
                      (dir > 0 ? ANCHOR_LEFT_UPPER : ANCHOR_LEFT_LOWER), 8);
-         double mult = (m_cfg.tpMode == RSI_TP_PER_LAYER) ? m_cfg.tpR[i] : m_cfg.tpR[AB_LAYERS - 1];
-         double tp = AB_RSITP(dir, m_entry[s][i], m_sl[s], mult);
-         if(tp > 0.0)
-            AB_DrawLevel(base + "_TP", t1, t2, tp, StringFormat("RSI L%d %.0fR", i + 1, mult), clrLimeGreen, STYLE_DOT);
+         if(m_cfg.tpMode == RSI_TP_PER_LAYER)
+           {
+            double basis = (m_structSL[s] > 0.0) ? m_structSL[s] : m_sl[s];
+            double tp = AB_RSITP(dir, m_entry[s][i], basis, m_cfg.tpR[i]);
+            if(tp > 0.0)
+               AB_DrawLevel(base + "_TP", t1, t2, tp, StringFormat("RSI L%d %.0fR", i + 1, m_cfg.tpR[i]), clrLimeGreen, STYLE_DOT);
+           }
         }
      }
   }

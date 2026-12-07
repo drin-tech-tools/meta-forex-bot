@@ -35,7 +35,7 @@ Default behaviour on XAUUSD M5:
 4. R and the take-profits are measured from layer 1. A deeper layer whose own entry is already beyond its target is not placed.
 5. Break-even moves every remaining layer to layer 1 plus `BE_OffsetPoints`. A layer that filled further out can still lose money at that stop. This is not an average-price break-even.
 6. Broker `ORDER_TIME_SPECIFIED` is used when the symbol allows it. Otherwise orders are GTC and the EA deletes them.
-7. A netting account is forced to one layer, OCO, and only one pending side at a time.
+7. A netting account is forced to one breakout layer, OCO, and only one pending side at a time. The RSI ladder also refuses a market order when the symbol already has a position or a pending, and the breakout will not arm a new ladder while an RSI basket is open.
 8. Daily loss and drawdown use account equity, so other EAs on the same account count.
 9. News times are a manual list. New York times are converted to server time once, at init.
 10. The range-width filter applies to micro range, Donchian and fast swing. It does not apply to the previous day or a session range.
@@ -271,7 +271,7 @@ Timeframe values in a `.set` file are the MQL5 constants (`M5 = 5`, `M15 = 15`, 
 
 This module buys the market as RSI(9) falls through 35, 30, 25, 20 and 10, and sells as it rises through 60, 65, 70, 75 and 90. Default lots are 0.01, 0.03, 0.09, 0.27, 0.81 (weights 1 : 3 : 9 : 27 : 81). Each level fires once per cycle. A cycle re-arms only after RSI has crossed back through 50 and every position on that side is closed.
 
-The breakout module is still forbidden from averaging down. `InpUseRSILadder` (default on) is the switch. `InpUseBreakout` turns the stop-order module off without abandoning a basket that is already open: existing breakout legs keep being managed.
+The breakout module is still forbidden from averaging down. `InpUseRSILadder` (default on) is the switch. `InpUseBreakout` turns the stop-order module off without abandoning a basket that is already open: existing breakout legs keep being managed. On a netting account the ladder will not send a market order while any position or pending exists on the symbol, and a new breakout arm is refused while an RSI basket is open. A netting account cannot hold both.
 
 | Input | Default | Range | Description |
 | --- | --- | --- | --- |
@@ -297,7 +297,7 @@ The breakout module is still forbidden from averaging down. `InpUseRSILadder` (d
 | InpConflictPolicy | 0 hedge | 0..2 | 0 allow both, 1 block the opposite side, 2 breakout wins (RSI will not open against a working breakout) |
 | InpRSISLBars | 20 | ≥ 1 | Closed bars for the basket extreme |
 | InpRSISLATR | 1.0 | > 0 | ATR beyond that extreme. Never closer than 1×ATR to the newest fill |
-| InpRSITPMode | 0 per layer | 0..1 | 1 = basket: close 1/3 at 1R, half of what remains at 2R, the rest at 3R |
+| InpRSITPMode | 0 per layer | 0..1 | 1 = basket: close down to 2/3 at 1R, to 1/3 at 2R, the rest at 3R. No per-layer broker target. 1R stays the dollar risk of the structural stop, including after break-even |
 | InpRSITP1 .. 5 | 1, 1, 2, 2, 3 | > 0 | R multiple from that layer's own entry |
 | InpRSIUseExit | true | bool | Close a profitable buy basket at `InpRSIExitBuy` (60) and a profitable sell basket at `InpRSIExitSell` (40) |
 
@@ -429,7 +429,7 @@ Stop the test if live lots do not match the log, if a pending sits more than 1.5
 
 ## Verification already done
 
-MetaEditor compiled `SMC_AdaptiveBreakout_EA.mq5` version 1.10 with **0 errors and 0 warnings** after the RSI ladder was added.
+MetaEditor compiled `SMC_AdaptiveBreakout_EA.mq5` version 1.11 with **0 errors and 0 warnings**. Version 1.11 keeps basket R on the structural stop, closes a basket stage only after every open layer is reduced, arms a closed-bar cross only when the RSI bar changes, and refuses a second symbol position on a netting account.
 
 A synthetic custom symbol (`XAUSIM`, M5, 15 Jan 2026–31 Mar 2026, 1-minute OHLC, $50,000) is a mechanics check only. The balance is not a performance number and the symbol is not Pepperstone.
 

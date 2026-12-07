@@ -673,7 +673,13 @@ bool CABOrderManager::SetSLTP(const ulong ticket, const int dir, const double sl
    double curSL = PositionGetDouble(POSITION_SL);
    double curTP = PositionGetDouble(POSITION_TP);
    double targetSL = AB_NormalizePrice(m_symbol, sl);
-   double targetTP = (tp > 0.0) ? AB_NormalizePrice(m_symbol, tp) : curTP;
+   // tp < 0 keeps the current target. 0 removes it. A positive price replaces it.
+   double targetTP = curTP;
+   if(tp == 0.0)
+      targetTP = 0.0;
+   else
+      if(tp > 0.0)
+         targetTP = AB_NormalizePrice(m_symbol, tp);
    double stops = StopsDist();
    double freeze = FreezeDist();
    double pt = PointSize();

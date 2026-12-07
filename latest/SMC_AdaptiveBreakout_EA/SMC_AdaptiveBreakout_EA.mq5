@@ -6,7 +6,7 @@
 //|  Install to: MQL5/Experts/SMC_AdaptiveBreakout_EA/                |
 //+------------------------------------------------------------------+
 #property copyright "drin-tech-tools"
-#property version   "1.10"
+#property version   "1.11"
 #property description "Adaptive breakout EA plus an optional RSI scale-in ladder (SMCAB)."
 
 #include "AB_Sessions.mqh"
@@ -710,7 +710,9 @@ void TryArmSide(const int dir, const datetime now, const double bid, const doubl
       return;
    if(g_ladder.BlocksBreakout(dir))
      {
-      g_skips.Record(AB_SKIP_FILTER, AB_DirText(dir) + ": RSI ladder holds the other side", now);
+      string held = (!g_om.IsHedging() ? "RSI basket is open on this netting account"
+                                       : "RSI ladder holds the other side");
+      g_skips.Record(AB_SKIP_FILTER, AB_DirText(dir) + ": " + held, now);
       return;
      }
    datetime last = (dir > 0) ? g_lastArmBuy : g_lastArmSell;
@@ -918,7 +920,7 @@ void OnPulse(const bool newEntryBar)
         }
    bool rsiOpen = (gate == 0 || (gate == 1 && StringFind(why, "outside sessions") >= 0));
    ENUM_AB_TREND strong = AB_FastBias(g_emaFast, g_emaSlow, g_emaSlope, g_m15.Trend());
-   g_ladder.Manage(g_atr, bid, ask, now, iTime(g_symbol, InpEntryTF, 0), newEntryBar,
+   g_ladder.Manage(g_atr, bid, ask, now, iTime(g_symbol, InpEntryTF, 0),
                    rsiOpen, blockBuy, blockSell, strong);
 
    DrawPlans(now);
@@ -1141,7 +1143,7 @@ int OnInit()
    for(int i = 0; i < AB_LAYERS; i++)
       if(LayerOn(i))
          ladder += LayerLot(i);
-   AB_Log("================ SMC_AdaptiveBreakout_EA v1.10 ================");
+   AB_Log("================ SMC_AdaptiveBreakout_EA v1.11 ================");
    AB_Log(StringFormat("Symbol %s | entry %s | bias %s | HTF %s | magic %I64u | %s",
                        g_symbol, AB_TFText(InpEntryTF), AB_TFText(InpBiasTF), AB_TFText(InpHTF), InpMagic,
                        g_netting ? "NETTING (layer 1, OCO forced)" : "hedging"));
