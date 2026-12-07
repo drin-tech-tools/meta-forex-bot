@@ -185,6 +185,8 @@ double CSLRiskManager::NormalizeVolume(const double volume) const
    double vstep = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_STEP);
    if(vstep <= 0.0)
       vstep = (vmin > 0.0) ? vmin : 0.01;
+   if(vmin <= 0.0)
+      vmin = vstep;                       // some symbols report no minimum: one step is the smallest order
    if(volume <= 0.0)
       return(0.0);
    double v = MathFloor(volume / vstep + 1e-7) * vstep;
@@ -397,7 +399,8 @@ bool CSLRiskManager::SizeLadder(const int dir, const double &entries[], const bo
       for(int i = 0; i < SL_LAYERS; i++)
          if(lossPerLot[i] > 0.0 && (best < 0 || lossPerLot[i] < lossPerLot[best]))
             best = i;
-      double minLot  = NormalizeVolume(SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_MIN));
+      double minLot  = NormalizeVolume(MathMax(SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_MIN),
+                                               SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_STEP)));
       double minRisk = (best >= 0) ? minLot * lossPerLot[best] : 0.0;
       if(best < 0 || minLot <= 0.0 || minRisk > cap + 1e-9)
         {
