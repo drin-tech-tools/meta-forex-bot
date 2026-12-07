@@ -1,8 +1,8 @@
 # SMC Adaptive Breakout EA
 
-Expert Advisor for MetaTrader 5. It keeps buy-stop and sell-stop ladders close to the current price, trades breakouts on the entry timeframe (XAUUSD M5 by default), and scales into a move with five layers. It does not modify `SMC_KillZone_EA` or `SMC_StopLayer_EA`.
+Expert Advisor for MetaTrader 5. It keeps buy-stop and sell-stop ladders close to the current price, trades breakouts on the entry timeframe (XAUUSD M5 by default), and scales into a move with five layers. A separate RSI module can average down. That is the only place this EA adds to a loser, and it can be switched off. The breakout module never does. It does not modify `SMC_KillZone_EA` or `SMC_StopLayer_EA`.
 
-Magic number `20261209`. Order comment `SMCAB|S0012|B|L3` (signal, side, layer). Chart objects use the prefix `SMCAB_`.
+Breakout magic `20261209`, comment `SMCAB|S0012|B|L3` (signal, side, layer). RSI magic `20261210`, comment `SMCAB|RSI|B|L3`. Chart objects use the prefix `SMCAB_`.
 
 ## What it does
 
@@ -65,8 +65,9 @@ AB_Signals.mqh                 presets and the layer price plan
 AB_OrderManager.mqh            CTrade, filling mode, expiry, retries
 AB_RiskManager.mqh             ladder math, margin, daily loss, drawdown
 AB_TradeManager.mqh            state machine, OCO, re-arm, break-even, trail
+AB_RSILadder.mqh               RSI scale-in. The only averaging-down module
 AB_State.mqh                   global variables for restart recovery
-AB_Dashboard.mqh               top-right panel
+AB_Dashboard.mqh               draggable panel (starts top-right)
 AB_Tests.mqh                   OnInit self-test
 ```
 
@@ -94,7 +95,8 @@ The EA manages only orders and positions with its own magic **and** its own symb
 | --- | --- | --- |
 | SMC_KillZone_EA | 26120701 | its own |
 | SMC_StopLayer_EA | 20261208 | `SMCSL` |
-| SMC_AdaptiveBreakout_EA | 20261209 | `SMCAB` |
+| SMC_AdaptiveBreakout_EA breakout | 20261209 | `SMCAB\|S` |
+| SMC_AdaptiveBreakout_EA RSI ladder | 20261210 | `SMCAB\|RSI` |
 
 Use a separate chart for each. They will not modify each other's tickets. They do share equity: this EA's daily-loss and drawdown stops see the whole account, and its margin check counts other pending orders. Keep the combined open volume inside the broker limit. Do not run two copies of this EA on the same symbol.
 
@@ -111,7 +113,7 @@ Timeframe values in a `.set` file are the MQL5 constants (`M5 = 5`, `M15 = 15`, 
 | InpBiasTF | M15 | ≥ entry | FAST bias timeframe |
 | InpHTF | H1 | ≥ bias | Slow / override structure |
 | InpATRPeriod | 14 | ≥ 1 | ATR period |
-| InpRSIPeriod | 9 | ≥ 1 | RSI period |
+| InpRSIPeriod | 9 | ≥ 1 | RSI period for the breakout guard. The ladder has its own period |
 | InpEmaFast | 21 | ≥ 1 | Fast EMA |
 | InpEmaSlow | 50 | > fast | Slow EMA |
 | InpHistoryBars | 800 | ≥ 100 | Bars replayed at start and on each new bar |
@@ -256,13 +258,52 @@ Timeframe values in a `.set` file are the MQL5 constants (`M5 = 5`, `M15 = 15`, 
 | InpRetryDelayMs | 300 | ≥ 0 | Delay between retries |
 | InpDrawObjects | true | bool | Levels, stops, targets |
 | InpDrawStructure | true | bool | Swings and BOS/CHoCH |
-| InpShowDashboard | true | bool | Top-right panel |
+| InpShowDashboard | true | bool | Panel. Drag the title bar. `[–]` collapses, `[□]` expands, `[Rst]` returns to the top-right |
 | InpDashFontSize | 8 | ≥ 6 | Panel font |
+| InpDashTransparency | 0 | 0..100 | Darkens the panel. Label objects have no alpha channel |
 | InpBuyColor / Sell / SL / TP / background / text | blue, red-orange, red, green, dark, white | colour | Chart colours |
 | InpMinTradesForScore | 80 | ≥ 1 | OnTester penalty below this many trades |
 | InpMaxDDForScore | 25 | > 0 | OnTester penalty above this equity DD % |
 
 `OnTester` returns `min(profit factor, 10) × recovery factor`. Fewer than 80 trades scales a positive score down. Equity drawdown above 25% scales it down. A losing run stays negative.
+
+### RSI scale-in ladder
+
+This module buys the market as RSI(9) falls through 35, 30, 25, 20 and 10, and sells as it rises through 60, 65, 70, 75 and 90. Default lots are 0.01, 0.03, 0.09, 0.27, 0.81 (weights 1 : 3 : 9 : 27 : 81). Each level fires once per cycle. A cycle re-arms only after RSI has crossed back through 50 and every position on that side is closed.
+
+The breakout module is still forbidden from averaging down. `InpUseRSILadder` (default on) is the switch. `InpUseBreakout` turns the stop-order module off without abandoning a basket that is already open: existing breakout legs keep being managed.
+
+| Input | Default | Range | Description |
+| --- | --- | --- | --- |
+| InpUseBreakout | true | bool | Stop-order module |
+| InpUseRSILadder | true | bool | RSI scale-in module |
+| InpRSIMagic | 20261210 | ≠ breakout magic | Separate magic |
+| InpRSITimeframe | current | any TF, 0 in a .set | Timeframe of the ladder RSI |
+| InpLadderRSIPeriod | 9 | ≥ 2 | RSI period |
+| InpRSIPrice | 1 close | applied price | 1 = `PRICE_CLOSE` |
+| InpAttachRSIToChart | true | bool | Same RSI in a subwindow, with a line at each level. Only when the RSI timeframe is the chart timeframe |
+| InpRSITriggerMode | 0 bar close | 0..1 | 1 = live RSI after `InpRSIIntrabarConfirmSec` (default 10). Bar close does not repaint |
+| InpRSIBuy1On .. Buy5On | true | bool | Each buy level |
+| InpRSIBuyLevel1 .. 5 | 35, 30, 25, 20, 10 | 0..100, strictly falling | Cross down to buy |
+| InpRSIBuyLot1 .. 5 | 0.01, 0.03, 0.09, 0.27, 0.81 | > 0 if enabled | Fixed lots |
+| InpRSISell1On .. Sell5On | true | bool | Each sell level |
+| InpRSISellLevel1 .. 5 | 60, 65, 70, 75, 90 | 0..100, strictly rising | Cross up to sell |
+| InpRSISellLot1 .. 5 | same as buy | > 0 if enabled | Fixed lots |
+| InpRSIBuyReset / SellReset | 50 / 50 | 0..100 | Cycle reset level |
+| InpRSILotMode | 0 fixed | 0..1 | 1 = risk-scaled, same 1:3:9:27:81 ratio |
+| InpRSIRiskPercent | 3 | (0, max] | Full-ladder loss at the basket stop, % equity, in scaled mode |
+| InpRSIMaxRiskPercent | 5 | (0, 100] | Hard cap. A layer past this is skipped and the reason is on the panel |
+| InpRSITrendGuard | false | bool | Block buys when M15 EMA and structure are both bearish, and sells when both are bullish |
+| InpConflictPolicy | 0 hedge | 0..2 | 0 allow both, 1 block the opposite side, 2 breakout wins (RSI will not open against a working breakout) |
+| InpRSISLBars | 20 | ≥ 1 | Closed bars for the basket extreme |
+| InpRSISLATR | 1.0 | > 0 | ATR beyond that extreme. Never closer than 1×ATR to the newest fill |
+| InpRSITPMode | 0 per layer | 0..1 | 1 = basket: close 1/3 at 1R, half of what remains at 2R, the rest at 3R |
+| InpRSITP1 .. 5 | 1, 1, 2, 2, 3 | > 0 | R multiple from that layer's own entry |
+| InpRSIUseExit | true | bool | Close a profitable buy basket at `InpRSIExitBuy` (60) and a profitable sell basket at `InpRSIExitSell` (40) |
+
+Spread, the manual news blackout, Friday cutoff, rollover, the daily-loss stop and the drawdown stop apply to both modules. The session filter does not block the RSI ladder. Break-even and the ATR trail use the same trigger, distance and throttle as the breakout module, and they only move the stop toward profit. A new RSI fill is allowed to move the shared stop further away, because that is the basket stop. Invalid level order refuses to start the module.
+
+The panel shows the RSI the EA is actually using, the next level each side, how many levels have fired, basket lots, average entry, stop, floating profit in money and in R, risk used, the cycle, and the last skip. The basket stop, each layer's target, and an arrow at the fill (labelled with the RSI level) are drawn on the chart. Drag the title bar. The position is saved per symbol and breakout magic and restored after a restart or a timeframe change.
 
 ## Presets
 
@@ -271,9 +312,12 @@ Timeframe values in a `.set` file are the MQL5 constants (`M5 = 5`, `M15 = 15`, 
 | `presets/XAUUSD_50k_demo_full_ladder.set` | $50k demo. Fixed lots 0.10–0.90. BALANCED. |
 | `presets/XAUUSD_100_live_risk_scaled.set` | About $100. Risk-scaled, 2% target, 5% cap. Expect layer 1 at the symbol minimum (0.01 on Pepperstone XAUUSD) until equity can fund the later weights. |
 | `presets/XAUUSD_strict.set` | STRICT filters, layer 5 off, session filter on, 4% daily loss, 12% drawdown stop. |
-| `presets/XAUUSD_aggressive.set` | Both sides, no bias, no SMC filters, 12 signals a day, sessions off. |
+| `presets/XAUUSD_aggressive.set` | Both sides, no bias, no SMC filters, 12 signals a day, sessions off. Both modules on. |
+| `presets/XAUUSD_breakout_only.set` | $50k demo ladder with the RSI module off. |
+| `presets/XAUUSD_rsi_ladder_only.set` | RSI module only. Breakout stops are not armed. |
+| `presets/XAUUSD_both.set` | Breakout ladder and RSI ladder together. Hedge conflict policy. |
 
-The fixed lot inputs are ignored for sizing when `InpLotMode` is risk-scaled. The weights are always 1, 2, 3, 4, 9.
+The fixed lot inputs are ignored for sizing when `InpLotMode` is risk-scaled. The weights are always 1, 2, 3, 4, 9. The $100 preset sets the RSI module to risk-scaled as well, so it does not load a 1.21-lot ladder on a $100 account. The other presets leave the RSI lots at 0.01 / 0.03 / 0.09 / 0.27 / 0.81.
 
 ## Worked examples (not a backtest)
 
@@ -291,7 +335,33 @@ R = 3.60. Combined risk $1,020, which is 2.04% of $50,000. The ratio of lots is 
 
 **(a) Price rallies $30 while H1 is still bearish.** FAST bias looks at M15. If M15 has turned up, the buy side is full size and the sell side is the reduced ladder (0.05 / 0.10 / 0.15, about $18 + $42 + $72). The buy stop sits 0.6×ATR (about $1.80) above the ask, capped at the micro-range high, so a $30 rally fills it instead of leaving it behind. The sell stop trails up with the bid and does not stay $30 under the market. The buy fill deletes every sell pending of that signal. Layer 1 can exit at 2655.60, layers 3–4 at 2659.20, layer 5 at 2662.80. If M15 is also bearish, the buy side is the reduced three-layer ladder and the sell side is full size, still close to price.
 
-**(b) Fake-out.** Layer 1 and layer 2 fill, then price returns to 2648.40. Loss is $36 + $84 = $120. The stop-out deletes the unfilled layers. There is no averaging down and no extra market order.
+**(b) Fake-out.** Layer 1 and layer 2 fill, then price returns to 2648.40. Loss is $36 + $84 = $120. The stop-out deletes the unfilled layers. The breakout module does not average down and does not send a market order.
+
+### RSI ladder (the averaging-down exception)
+
+Same assumptions: ATR 3.00, $100 per $1 per 1.00 lot, $50,000. The basket stop is the 20-bar extreme minus 1×ATR, and it is not pulled closer than 1×ATR to the newest fill. R and the target are measured from each layer's own entry to that shared stop. Dollar risk is `lots × distance × 100`.
+
+**(a) Three buy layers, then the targets.** RSI prints 40, then 34, then 29, then 24. Fills: 0.01 at 2650, 0.03 at 2647, 0.09 at 2644. The 20-bar low is 2642, so the basket stop is 2639. The newest fill is 5.00 away, which is more than 1×ATR, so 2639 stands.
+
+| Layer | RSI | Entry | Lots | Stop | Target | Risk |
+| --- | --- | --- | --- | --- | --- | --- |
+| BL1 | 35 | 2650 | 0.01 | 2639 | 2661 (1R) | $11 |
+| BL2 | 30 | 2647 | 0.03 | 2639 | 2655 (1R) | $24 |
+| BL3 | 25 | 2644 | 0.09 | 2639 | 2654 (2R) | $45 |
+
+Combined risk $80, which is 0.16% of $50,000. A bounce that reaches each target pays $11 + $24 + $90 = $125. BL1's R is 11, BL2's R is 8, BL3's R is 5, so the 2R target is 2644 + 10.
+
+**(b) All five buy layers, then the basket stop.** RSI falls through 35, 30, 25, 20 and 10 in one sell-off. Fills: 0.01 at 2650, 0.03 at 2646, 0.09 at 2642, 0.27 at 2636, 0.81 at 2620. Lots sum to 1.21. After the last fill the 20-bar low is 2618, so the stop is 2615. The newest fill (2620) is 5.00 away, more than 1×ATR.
+
+| Layer | RSI | Entry | Lots | Stop | Target | Risk at 2615 |
+| --- | --- | --- | --- | --- | --- | --- |
+| BL1 | 35 | 2650 | 0.01 | 2615 | 2685 (1R) | $35 |
+| BL2 | 30 | 2646 | 0.03 | 2615 | 2677 (1R) | $93 |
+| BL3 | 25 | 2642 | 0.09 | 2615 | 2696 (2R) | $243 |
+| BL4 | 20 | 2636 | 0.27 | 2615 | 2678 (2R) | $567 |
+| BL5 | 10 | 2620 | 0.81 | 2615 | 2635 (3R) | $405 |
+
+The stop-out loses $1,343, which is 2.69% of $50,000. That is under the 5% cap ($2,500). A wider stop that would push the basket through 5% is not sent: that layer is skipped and the panel shows the reason. The same 1.21 lots lose about $121 for every $1.00 of adverse movement on this contract. A $10 extension past the stop is about $1,210, which is 2.42% of $50,000 and 1,210% of a $100 account. Do not run the fixed ladder on a small account. Use `RISK_SCALED` or the $100 preset.
 
 **(c) Stale side.** With trailing entry off, or after a gap that leaves a pending more than 1.5×ATR away, that side is deleted and placed again at the fresh level under the same signal id. Each success counts as one of the 6 re-arms and resets the expiry window. A price that did not move at least 0.1×ATR does not cause a delete. Three failed replaces pause that side for one bar.
 
@@ -315,6 +385,14 @@ Safer inputs to optimize, one group at a time, with a trade count high enough th
 - `InpPreset` (the three presets)
 
 Leave magic, lot weights, the risk cap, the daily-loss stop and the drawdown stop fixed. Do not optimize `InpLot1`..`InpLot5` on a risk-scaled account; the weights are the point of that mode. A result with fewer than 80 trades or an equity drawdown above 25% is penalised by `OnTester` and should be discarded even if the profit factor looks large.
+
+Run the comparison three times and read the Experts log by magic, because one report mixes both modules:
+
+1. `presets/XAUUSD_breakout_only.set` — magic 20261209 only.
+2. `presets/XAUUSD_rsi_ladder_only.set` — magic 20261210 only.
+3. `presets/XAUUSD_both.set` — count `ARMED` / `FILL` / `OCO` for the breakout and `RSI FILL` for the ladder separately.
+
+The RSI path needs a move that actually crosses 35 or 60. A flat sample can pass `SelfTest` and still print no RSI fills. That is a property of the data, not a disabled module. Confirm `RSI ladder ON` in the startup lines.
 
 ## Side-by-side test against SMC_StopLayer_EA
 
@@ -351,12 +429,14 @@ Stop the test if live lots do not match the log, if a pending sits more than 1.5
 
 ## Verification already done
 
-MetaEditor compiled `SMC_AdaptiveBreakout_EA.mq5` with **0 errors and 0 warnings**.
+MetaEditor compiled `SMC_AdaptiveBreakout_EA.mq5` version 1.10 with **0 errors and 0 warnings** after the RSI ladder was added.
 
 A synthetic custom symbol (`XAUSIM`, M5, 15 Jan 2026–31 Mar 2026, 1-minute OHLC, $50,000) is a mechanics check only. The balance is not a performance number and the symbol is not Pepperstone.
 
-- `SelfTest PASS`.
-- Default run: both sides armed, full ladder 0.10/0.20/0.30/0.40/0.90, counter-bias side 0.05/0.10/0.15, OCO on fill, break-even and ATR trail in the log, 3 rejected orders (market closed, then a one-hour pause) and no other failed sends.
+- `SelfTest PASS` on every run below, including the RSI ordering, jump, 1:3:9:27:81 and basket SL/TP checks.
+- Breakout module only (`InpUseRSILadder=false`): same path as the earlier default run. 743 arms, 1,410 fills, 328 OCO cancels, final balance 138,366.45. No `RSI FILL` lines. The balance is not a performance number.
+- RSI module only (`InpUseBreakout=false`): startup warning printed 1.21 lots per side and 121.00 per 1.0 move. 279 `RSI FILL` lines, lots 0.01 / 0.03 / 0.09 / 0.27 / 0.81, including full five-layer baskets. Layer 5 targets are 3R from that layer's own entry. Cycles reset and the same level fires again only after the reset. Final balance 39,986.53. No breakout arms.
+- Both modules on: 742 arms, 328 OCO cancels, 743 `RSI FILL` lines, final balance 109,953.41. The RSI-only run filled less often because it hit the 20% drawdown stop on 13 Feb 2026 and stopped opening. Hedge mode let both modules hold a position at once. The balance is not a performance number.
 - Trailing entry off, max distance 0.8 ATR, expiry 48 bars: re-arm logged repeatedly under the same signal id, and it stopped at the cap rather than looping every tick.
 - $100, risk-scaled, 2% target, 5% cap: each arm was a single 0.01 lot. The minimum lot did not get inverted into a large first layer.
 - AGGRESSIVE and STRICT presets both completed and passed the self-test.
@@ -384,7 +464,9 @@ This is a breakout ladder. Gold can run through every layer and then reverse thr
 
 Break-even is not safe for the outer layers. Layer 5 can be stopped at layer 1's entry and still lose the distance between them.
 
-The fixed ladder does not shrink when equity falls. Use risk-scaled mode, or lower the lots, after a drawdown. There is no martingale and no adding to a loser; do not add one by hand behind the same magic.
+The fixed breakout ladder does not shrink when equity falls. Use risk-scaled mode, or lower the lots, after a drawdown. The breakout module does not add to a loser.
+
+The RSI module does. Fixed mode is 1.21 lots on each side. On XAUUSD that is about $121 per $1 of adverse movement, and a trend can fill every level before the basket stop. The 5% cap skips a layer that would take the side through that line, but the layers already filled stay open. Losses count toward the same daily-loss and drawdown stops as the breakout. Turn `InpUseRSILadder` off if you do not want this. Do not point the fixed ladder at a $100 account.
 
 The daily-loss and drawdown stops use whole-account equity. Another EA's loss can halt this one.
 

@@ -6,14 +6,15 @@
 //|  Install to: MQL5/Experts/SMC_AdaptiveBreakout_EA/                |
 //+------------------------------------------------------------------+
 #property copyright "drin-tech-tools"
-#property version   "1.00"
-#property description "Adaptive layered BUY STOP / SELL STOP breakout EA (SMCAB)."
+#property version   "1.10"
+#property description "Adaptive breakout EA plus an optional RSI scale-in ladder (SMCAB)."
 
 #include "AB_Sessions.mqh"
 #include "AB_Structure.mqh"
 #include "AB_Levels.mqh"
 #include "AB_Momentum.mqh"
 #include "AB_TradeManager.mqh"
+#include "AB_RSILadder.mqh"
 #include "AB_Dashboard.mqh"
 #include "AB_Tests.mqh"
 
@@ -173,6 +174,7 @@ input bool               InpDrawObjects        = true;           // Chart levels
 input bool               InpDrawStructure      = true;           // Swings, BOS/CHoCH
 input bool               InpShowDashboard      = true;           // Top-right panel
 input int                InpDashFontSize       = 8;              // Dashboard font size
+input int                InpDashTransparency   = 0;              // Panel darkening 0..100 (labels have no alpha)
 input color              InpBuyColor           = clrDodgerBlue;  // Buy colour
 input color              InpSellColor          = clrOrangeRed;   // Sell colour
 input color              InpSLColor            = clrRed;         // Stop colour
@@ -183,6 +185,65 @@ input color              InpDashText           = clrWhite;       // Panel text
 //--- 13. Tester score
 input int                InpMinTradesForScore  = 80;             // OnTester penalises fewer trades
 input double             InpMaxDDForScore      = 25.0;           // OnTester penalises a larger equity DD (%)
+
+//--- 14. RSI scale-in ladder (the only averaging-down module)
+input bool               InpUseBreakout        = true;           // Breakout module
+input bool               InpUseRSILadder       = true;           // RSI scale-in ladder
+input ulong              InpRSIMagic           = 20261210;       // RSI magic (breakout is InpMagic)
+input ENUM_TIMEFRAMES    InpRSITimeframe       = PERIOD_CURRENT; // RSI timeframe
+input int                InpLadderRSIPeriod    = 9;              // RSI ladder period
+input ENUM_APPLIED_PRICE InpRSIPrice           = PRICE_CLOSE;    // RSI price
+input bool               InpAttachRSIToChart   = true;           // Draw the same RSI in a subwindow
+input ENUM_AB_RSI_TRIGGER InpRSITriggerMode    = RSI_TRIG_BAR_CLOSE; // RSI trigger
+input int                InpRSIIntrabarConfirmSec = 10;          // Seconds the live RSI must hold
+input bool               InpRSIBuy1On          = true;           // Buy level 1
+input double             InpRSIBuyLevel1       = 35.0;           // Buy level 1 RSI
+input double             InpRSIBuyLot1         = 0.01;           // Buy level 1 lots
+input bool               InpRSIBuy2On          = true;           // Buy level 2
+input double             InpRSIBuyLevel2       = 30.0;           // Buy level 2 RSI
+input double             InpRSIBuyLot2         = 0.03;           // Buy level 2 lots
+input bool               InpRSIBuy3On          = true;           // Buy level 3
+input double             InpRSIBuyLevel3       = 25.0;           // Buy level 3 RSI
+input double             InpRSIBuyLot3         = 0.09;           // Buy level 3 lots
+input bool               InpRSIBuy4On          = true;           // Buy level 4
+input double             InpRSIBuyLevel4       = 20.0;           // Buy level 4 RSI
+input double             InpRSIBuyLot4         = 0.27;           // Buy level 4 lots
+input bool               InpRSIBuy5On          = true;           // Buy level 5
+input double             InpRSIBuyLevel5       = 10.0;           // Buy level 5 RSI
+input double             InpRSIBuyLot5         = 0.81;           // Buy level 5 lots
+input bool               InpRSISell1On         = true;           // Sell level 1
+input double             InpRSISellLevel1      = 60.0;           // Sell level 1 RSI
+input double             InpRSISellLot1        = 0.01;           // Sell level 1 lots
+input bool               InpRSISell2On         = true;           // Sell level 2
+input double             InpRSISellLevel2      = 65.0;           // Sell level 2 RSI
+input double             InpRSISellLot2        = 0.03;           // Sell level 2 lots
+input bool               InpRSISell3On         = true;           // Sell level 3
+input double             InpRSISellLevel3      = 70.0;           // Sell level 3 RSI
+input double             InpRSISellLot3        = 0.09;           // Sell level 3 lots
+input bool               InpRSISell4On         = true;           // Sell level 4
+input double             InpRSISellLevel4      = 75.0;           // Sell level 4 RSI
+input double             InpRSISellLot4        = 0.27;           // Sell level 4 lots
+input bool               InpRSISell5On         = true;           // Sell level 5
+input double             InpRSISellLevel5      = 90.0;           // Sell level 5 RSI
+input double             InpRSISellLot5        = 0.81;           // Sell level 5 lots
+input double             InpRSIBuyReset        = 50.0;           // Buy cycle resets above this RSI
+input double             InpRSISellReset       = 50.0;           // Sell cycle resets below this RSI
+input ENUM_AB_RSI_LOT    InpRSILotMode         = RSI_LOT_FIXED;  // RSI lot mode
+input double             InpRSIRiskPercent     = 3.0;            // RISK_SCALED full-ladder risk (% equity)
+input double             InpRSIMaxRiskPercent  = 5.0;            // Hard cap for one RSI side (% equity)
+input bool               InpRSITrendGuard      = false;          // Block a ladder against a strong M15 bias
+input ENUM_AB_CONFLICT   InpConflictPolicy     = AB_CONFLICT_HEDGE; // Breakout vs RSI
+input int                InpRSISLBars          = 20;             // Bars for the basket stop extreme
+input double             InpRSISLATR           = 1.0;            // ATR beyond that extreme
+input ENUM_AB_RSI_TP     InpRSITPMode          = RSI_TP_PER_LAYER; // RSI take-profit mode
+input double             InpRSITP1             = 1.0;            // RSI layer 1 target (R)
+input double             InpRSITP2             = 1.0;            // RSI layer 2 target (R)
+input double             InpRSITP3             = 2.0;            // RSI layer 3 target (R)
+input double             InpRSITP4             = 2.0;            // RSI layer 4 target (R)
+input double             InpRSITP5             = 3.0;            // RSI layer 5 target (R)
+input bool               InpRSIUseExit         = true;           // Close a profitable basket on RSI
+input double             InpRSIExitBuy         = 60.0;           // Close buy basket at or above this RSI
+input double             InpRSIExitSell        = 40.0;           // Close sell basket at or below this RSI
 
 //+------------------------------------------------------------------+
 string               g_symbol;
@@ -222,8 +283,12 @@ CABLevels            g_levels;
 CABMomentum          g_mom;
 CABRiskManager       g_risk;
 CABOrderManager      g_om;
+CABOrderManager      g_omRsi;
 CABTradeManager      g_trade;
+CABRSILadder         g_ladder;
 CABDashboard         g_dash;
+bool                 g_mouseMoveWas = false;
+bool                 g_mouseHooked = false;
 CABSkipStats         g_skips;
 SABLevelSet          g_lv;
 SABFilterSet         g_filters;
@@ -256,6 +321,55 @@ double LayerTPR(const int i)
    if(i == 2) return(InpTP_L3_R);
    if(i == 3) return(InpTP_L4_R);
    return(InpTP_L5_R);
+  }
+
+void FillRSIConfig(SABRSIConfig &c)
+  {
+   c.enabled = InpUseRSILadder;
+   c.magic = InpRSIMagic;
+   c.tf = InpRSITimeframe;
+   c.period = InpLadderRSIPeriod;
+   c.applied = InpRSIPrice;
+   c.trigger = InpRSITriggerMode;
+   c.confirmSec = InpRSIIntrabarConfirmSec;
+   c.attach = InpAttachRSIToChart;
+   c.buyLevel[0] = InpRSIBuyLevel1; c.buyLevel[1] = InpRSIBuyLevel2; c.buyLevel[2] = InpRSIBuyLevel3;
+   c.buyLevel[3] = InpRSIBuyLevel4; c.buyLevel[4] = InpRSIBuyLevel5;
+   c.sellLevel[0] = InpRSISellLevel1; c.sellLevel[1] = InpRSISellLevel2; c.sellLevel[2] = InpRSISellLevel3;
+   c.sellLevel[3] = InpRSISellLevel4; c.sellLevel[4] = InpRSISellLevel5;
+   c.buyLot[0] = InpRSIBuyLot1; c.buyLot[1] = InpRSIBuyLot2; c.buyLot[2] = InpRSIBuyLot3;
+   c.buyLot[3] = InpRSIBuyLot4; c.buyLot[4] = InpRSIBuyLot5;
+   c.sellLot[0] = InpRSISellLot1; c.sellLot[1] = InpRSISellLot2; c.sellLot[2] = InpRSISellLot3;
+   c.sellLot[3] = InpRSISellLot4; c.sellLot[4] = InpRSISellLot5;
+   c.buyOn[0] = InpRSIBuy1On; c.buyOn[1] = InpRSIBuy2On; c.buyOn[2] = InpRSIBuy3On;
+   c.buyOn[3] = InpRSIBuy4On; c.buyOn[4] = InpRSIBuy5On;
+   c.sellOn[0] = InpRSISell1On; c.sellOn[1] = InpRSISell2On; c.sellOn[2] = InpRSISell3On;
+   c.sellOn[3] = InpRSISell4On; c.sellOn[4] = InpRSISell5On;
+   c.buyReset = InpRSIBuyReset;
+   c.sellReset = InpRSISellReset;
+   c.lotMode = InpRSILotMode;
+   c.riskPercent = InpRSIRiskPercent;
+   c.maxRiskPercent = InpRSIMaxRiskPercent;
+   c.trendGuard = InpRSITrendGuard;
+   c.conflict = InpConflictPolicy;
+   c.slBars = InpRSISLBars;
+   c.slAtr = InpRSISLATR;
+   c.minSlAtr = 1.0;
+   c.tpMode = InpRSITPMode;
+   c.tpR[0] = InpRSITP1; c.tpR[1] = InpRSITP2; c.tpR[2] = InpRSITP3; c.tpR[3] = InpRSITP4; c.tpR[4] = InpRSITP5;
+   c.useBE = InpUseBreakeven;
+   c.beTriggerR = InpBE_TriggerR;
+   c.beOffsetPoints = InpBE_OffsetPoints;
+   c.useTrail = (InpTrailMode != TRM_NONE);
+   c.trailStartR = InpTrailStartR;
+   c.trailAtr = InpTrailATRMultiplier;
+   c.trailStepPoints = InpTrailStepPoints;
+   c.trailOncePerBar = InpTrailOncePerBar;
+   c.modifyCooldownSec = InpModifyCooldownSec;
+   c.modifyMinAtr = InpModifyMinStepATR;
+   c.useRsiExit = InpRSIUseExit;
+   c.exitBuy = InpRSIExitBuy;
+   c.exitSell = InpRSIExitSell;
   }
 
 //+------------------------------------------------------------------+
@@ -304,6 +418,43 @@ bool ValidateInputs()
      { Print("Session times must be HH:MM"); ok = false; }
    if(PeriodSeconds(InpBiasTF) < PeriodSeconds(InpEntryTF) || PeriodSeconds(InpHTF) < PeriodSeconds(InpBiasTF))
      { Print("Timeframes must be entry <= bias <= HTF"); ok = false; }
+   if(InpDashTransparency < 0 || InpDashTransparency > 100)
+     { Print("Dashboard transparency must be 0..100"); ok = false; }
+   if(InpUseRSILadder)
+     {
+      if(InpRSIMagic == 0 || InpRSIMagic == InpMagic)
+        { Print("RSI magic must be non-zero and different from the breakout magic"); ok = false; }
+      if(InpLadderRSIPeriod < 2)
+        { Print("RSI ladder period must be >= 2"); ok = false; }
+      if(InpRSIIntrabarConfirmSec < 0 || InpRSISLBars < 1 || InpRSISLATR <= 0.0)
+        { Print("RSI confirm seconds, SL bars and SL ATR are invalid"); ok = false; }
+      if(InpRSIRiskPercent <= 0.0 || InpRSIMaxRiskPercent <= 0.0 || InpRSIMaxRiskPercent > 100.0 ||
+         InpRSIRiskPercent > InpRSIMaxRiskPercent)
+        { Print("RSI risk percent must be in (0, max] and max in (0, 100]"); ok = false; }
+      if(InpRSITP1 <= 0.0 || InpRSITP2 <= 0.0 || InpRSITP3 <= 0.0 || InpRSITP4 <= 0.0 || InpRSITP5 <= 0.0)
+        { Print("RSI TP multiples must be > 0"); ok = false; }
+      double buyLv[AB_LAYERS], sellLv[AB_LAYERS], buyLot[AB_LAYERS], sellLot[AB_LAYERS];
+      bool buyOn[AB_LAYERS], sellOn[AB_LAYERS];
+      buyLv[0] = InpRSIBuyLevel1; buyLv[1] = InpRSIBuyLevel2; buyLv[2] = InpRSIBuyLevel3; buyLv[3] = InpRSIBuyLevel4; buyLv[4] = InpRSIBuyLevel5;
+      sellLv[0] = InpRSISellLevel1; sellLv[1] = InpRSISellLevel2; sellLv[2] = InpRSISellLevel3; sellLv[3] = InpRSISellLevel4; sellLv[4] = InpRSISellLevel5;
+      buyLot[0] = InpRSIBuyLot1; buyLot[1] = InpRSIBuyLot2; buyLot[2] = InpRSIBuyLot3; buyLot[3] = InpRSIBuyLot4; buyLot[4] = InpRSIBuyLot5;
+      sellLot[0] = InpRSISellLot1; sellLot[1] = InpRSISellLot2; sellLot[2] = InpRSISellLot3; sellLot[3] = InpRSISellLot4; sellLot[4] = InpRSISellLot5;
+      buyOn[0] = InpRSIBuy1On; buyOn[1] = InpRSIBuy2On; buyOn[2] = InpRSIBuy3On; buyOn[3] = InpRSIBuy4On; buyOn[4] = InpRSIBuy5On;
+      sellOn[0] = InpRSISell1On; sellOn[1] = InpRSISell2On; sellOn[2] = InpRSISell3On; sellOn[3] = InpRSISell4On; sellOn[4] = InpRSISell5On;
+      string rsiWhy = "";
+      if(!AB_RSILevelsValid(buyLv, sellLv, buyOn, sellOn, InpRSIBuyReset, InpRSISellReset, rsiWhy))
+        { Print(rsiWhy); ok = false; }
+      bool rsiAny = false;
+      for(int i = 0; i < AB_LAYERS; i++)
+        {
+         if((buyOn[i] && buyLot[i] <= 0.0) || (sellOn[i] && sellLot[i] <= 0.0))
+           { Print("Enabled RSI ladder lots must be > 0"); ok = false; }
+         if(buyOn[i] || sellOn[i])
+            rsiAny = true;
+        }
+      if(!rsiAny)
+        { Print("Enable at least one RSI ladder level"); ok = false; }
+     }
    return(ok);
   }
 
@@ -553,8 +704,15 @@ bool ArmFilters(const int dir, const bool momentum, string &why, ENUM_AB_SKIP &c
 
 void TryArmSide(const int dir, const datetime now, const double bid, const double ask, const bool force)
   {
+   if(!InpUseBreakout)
+      return;
    if(!SideAllowed(dir))
       return;
+   if(g_ladder.BlocksBreakout(dir))
+     {
+      g_skips.Record(AB_SKIP_FILTER, AB_DirText(dir) + ": RSI ladder holds the other side", now);
+      return;
+     }
    datetime last = (dir > 0) ? g_lastArmBuy : g_lastArmSell;
    if(!force && (long)now - (long)last < 1)
       return;
@@ -656,6 +814,13 @@ void UpdateDashboard(const datetime now, const int gate, const string why, const
    g_dash.Add("           " + g_skips.CountersText(2), clrSilver);
    if(g_levelWhy != "" && !g_lv.buyValid && !g_lv.sellValid)
       g_dash.Add("Range    : " + g_levelWhy, clrOrange);
+   g_dash.Add(g_ladder.ValueText(), g_ladder.ZoneColor());
+   g_dash.Add(g_ladder.NextText());
+   g_dash.Add(g_ladder.FiredText());
+   g_dash.Add(g_ladder.BasketText());
+   g_dash.Add(g_ladder.RiskText(), clrSilver);
+   g_dash.Add(g_ladder.CycleText());
+   g_dash.Add(g_ladder.SkipText(), clrOrange);
    g_dash.Render();
    g_dash.DrawBias(AB_TFText(InpBiasTF) + " " + AB_TrendText(g_effective),
                    g_effective == ABT_BULLISH ? clrLimeGreen : (g_effective == ABT_BEARISH ? clrTomato : clrSilver));
@@ -678,7 +843,10 @@ void OnPulse(const bool newEntryBar)
         }
       g_trade.DeleteAllPendings("max drawdown");
       if(InpCloseAllOnMaxDrawdown)
+        {
          g_trade.CloseAllPositions("max drawdown");
+         g_ladder.CloseAll("max drawdown");
+        }
      }
 
    double bid = 0.0, ask = 0.0;
@@ -702,7 +870,10 @@ void OnPulse(const bool newEntryBar)
          g_trade.DeleteAllPendings(why);
      }
    if(InpUseFridayCutoff && InpClosePositionsAtFridayCutoff && g_sessions.FridayCutoff(now, InpFridayCutoffHour))
+     {
       g_trade.CloseAllPositions("Friday cut-off");
+      g_ladder.CloseAll("Friday cut-off");
+     }
 
    int zone = g_sessions.ActiveZone(now, true);
    if(InpUseSessionFilter && InpClosePendingsAtSessionEnd && g_prevZone >= 0 && zone != g_prevZone)
@@ -726,11 +897,29 @@ void OnPulse(const bool newEntryBar)
    g_trade.Manage(g_atr, bid, ask, g_lv, momBuy, momSell, swLo.valid ? swLo.price : 0.0, swHi.valid ? swHi.price : 0.0,
                   now, iTime(g_symbol, InpEntryTF, 0));
 
-   if(gate == 0 && g_entryReady && (InpEvaluateIntrabar || newEntryBar))
+   if(InpUseBreakout && gate == 0 && g_entryReady && (InpEvaluateIntrabar || newEntryBar))
      {
       TryArmSide(1, now, bid, ask, newEntryBar);
       TryArmSide(-1, now, bid, ask, newEntryBar);
      }
+
+   bool blockBuy = false;
+   bool blockSell = false;
+   if(InpUseBreakout && InpConflictPolicy == AB_CONFLICT_BLOCK)
+     {
+      blockBuy = g_trade.HasFilledDirection(-1);
+      blockSell = g_trade.HasFilledDirection(1);
+     }
+   else
+      if(InpUseBreakout && InpConflictPolicy == AB_CONFLICT_BREAKOUT)
+        {
+         blockBuy = g_trade.HasWorkingDirection(-1);
+         blockSell = g_trade.HasWorkingDirection(1);
+        }
+   bool rsiOpen = (gate == 0 || (gate == 1 && StringFind(why, "outside sessions") >= 0));
+   ENUM_AB_TREND strong = AB_FastBias(g_emaFast, g_emaSlow, g_emaSlope, g_m15.Trend());
+   g_ladder.Manage(g_atr, bid, ask, now, iTime(g_symbol, InpEntryTF, 0), newEntryBar,
+                   rsiOpen, blockBuy, blockSell, strong);
 
    DrawPlans(now);
    UpdateDashboard(now, gate, why, bid, ask);
@@ -911,6 +1100,21 @@ int OnInit()
    tc.counterFactor = InpCounterSizeFactor;
    g_trade.Init(g_symbol, tc, pc, &g_om, &g_risk);
 
+   SABOrderConfig ocRsi = oc;
+   ocRsi.magic = InpRSIMagic;
+   if(!g_omRsi.Init(g_symbol, ocRsi, &g_risk))
+     {
+      Print("RSI order manager init failed");
+      return(INIT_FAILED);
+     }
+   SABRSIConfig rsiCfg;
+   FillRSIConfig(rsiCfg);
+   int rsiCode = g_ladder.Init(g_symbol, rsiCfg, &g_omRsi, &g_risk);
+   if(rsiCode == 1)
+      return(INIT_PARAMETERS_INCORRECT);
+   if(rsiCode == 2)
+      return(INIT_FAILED);
+
    if(InpSelfTest)
      {
       string report = "";
@@ -922,7 +1126,14 @@ int OnInit()
          return(INIT_FAILED);
      }
 
-   g_dash.Init(InpShowDashboard && visual, InpDashFontSize, InpDashBackground, InpDashText);
+   g_dash.Init(InpShowDashboard && visual, InpDashFontSize, InpDashBackground, InpDashText,
+               g_symbol, InpMagic, InpDashTransparency);
+   if(InpShowDashboard && visual)
+     {
+      g_mouseMoveWas = (ChartGetInteger(0, CHART_EVENT_MOUSE_MOVE) != 0);
+      ChartSetInteger(0, CHART_EVENT_MOUSE_MOVE, true);
+      g_mouseHooked = true;
+     }
    if(InpTimerSeconds > 0)
       EventSetTimer(InpTimerSeconds);
 
@@ -930,7 +1141,7 @@ int OnInit()
    for(int i = 0; i < AB_LAYERS; i++)
       if(LayerOn(i))
          ladder += LayerLot(i);
-   AB_Log("================ SMC_AdaptiveBreakout_EA v1.00 ================");
+   AB_Log("================ SMC_AdaptiveBreakout_EA v1.10 ================");
    AB_Log(StringFormat("Symbol %s | entry %s | bias %s | HTF %s | magic %I64u | %s",
                        g_symbol, AB_TFText(InpEntryTF), AB_TFText(InpBiasTF), AB_TFText(InpHTF), InpMagic,
                        g_netting ? "NETTING (layer 1, OCO forced)" : "hedging"));
@@ -943,6 +1154,9 @@ int OnInit()
    AB_Log(StringFormat("Risk target %.1f%% | cap %.1f%% | daily %.1f%% | DD %.1f%% | spread <= %d",
                        InpRiskPercentPerSignal, InpMaxRiskPercentPerSignal, InpMaxDailyLossPercent,
                        InpMaxDrawdownPercent, InpMaxSpreadPoints));
+   AB_Log("Breakout module " + (InpUseBreakout ? "ON" : "OFF") + " | " + g_ladder.StartupText());
+   if(InpUseRSILadder && InpRSILotMode == RSI_LOT_FIXED)
+      AB_Log("WARNING: FIXED RSI ladder defaults are 1.21 lots per side, about $121 per $1 move on XAUUSD. This module averages down. The breakout module does not.");
    g_trade.Recover(AB_ServerNow());
    return(INIT_SUCCEEDED);
   }
@@ -950,6 +1164,9 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    EventKillTimer();
+   g_ladder.Deinit();
+   if(g_mouseHooked)
+      ChartSetInteger(0, CHART_EVENT_MOUSE_MOVE, g_mouseMoveWas);
    if(g_hATR != INVALID_HANDLE)  IndicatorRelease(g_hATR);
    if(g_hRSI != INVALID_HANDLE)  IndicatorRelease(g_hRSI);
    if(g_hEmaF != INVALID_HANDLE) IndicatorRelease(g_hEmaF);
@@ -1024,6 +1241,15 @@ void OnTick()
    if(spent > g_maxUs)
       g_maxUs = spent;
    g_busy = false;
+  }
+
+void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+  {
+   if(id == CHARTEVENT_MOUSE_MOVE)
+      g_dash.OnMouse((int)lparam, (int)dparam, (int)StringToInteger(sparam));
+   else
+      if(id == CHARTEVENT_CHART_CHANGE)
+         g_dash.OnChartChange();
   }
 
 void OnTimer()

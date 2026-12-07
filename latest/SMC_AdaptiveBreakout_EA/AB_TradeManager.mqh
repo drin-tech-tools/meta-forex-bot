@@ -132,6 +132,8 @@ public:
    int               RearmsOf(const int dir) const;
    bool              SideDistance(const int dir, const double bid, const double ask, const double atr,
                                   double &money, double &atrs, string &state) const;
+   bool              HasFilledDirection(const int dir) const;
+   bool              HasWorkingDirection(const int dir) const;
   };
 
 CABTradeManager::CABTradeManager()
@@ -1086,6 +1088,47 @@ void CABTradeManager::CloseAllPositions(const string why)
       if(ordersGone && positionsGone)
          Finish(i, AB_LEG_CLOSED, why);
      }
+  }
+
+bool CABTradeManager::HasFilledDirection(const int dir) const
+  {
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || !PositionSelectByTicket(ticket))
+         continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != m_cfg.magic)
+         continue;
+      if(PositionGetString(POSITION_SYMBOL) != m_symbol)
+         continue;
+      long type = PositionGetInteger(POSITION_TYPE);
+      int pdir = (type == POSITION_TYPE_BUY) ? 1 : -1;
+      if(pdir == dir)
+         return(true);
+     }
+   return(false);
+  }
+
+bool CABTradeManager::HasWorkingDirection(const int dir) const
+  {
+   if(HasFilledDirection(dir))
+      return(true);
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = OrderGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if((ulong)OrderGetInteger(ORDER_MAGIC) != m_cfg.magic)
+         continue;
+      if(OrderGetString(ORDER_SYMBOL) != m_symbol)
+         continue;
+      ENUM_ORDER_TYPE type = (ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE);
+      bool buy = (type == ORDER_TYPE_BUY_STOP || type == ORDER_TYPE_BUY_LIMIT || type == ORDER_TYPE_BUY_STOP_LIMIT);
+      bool sell = (type == ORDER_TYPE_SELL_STOP || type == ORDER_TYPE_SELL_LIMIT || type == ORDER_TYPE_SELL_STOP_LIMIT);
+      if((dir > 0 && buy) || (dir < 0 && sell))
+         return(true);
+     }
+   return(false);
   }
 
 string CABTradeManager::LegLine(const int i) const

@@ -67,11 +67,14 @@ public:
                                      const double tp, string &why);
    ulong             SendPending(const ENUM_ORDER_TYPE type, const double vol, const double price, const double sl,
                                  const double tp, const datetime expiry, const string comment);
+   ulong             SendMarket(const int dir, const double vol, const double sl, const double tp, const string comment);
+   bool              ClosePartial(const ulong ticket, const double volume);
    bool              ModifyPending(const ulong ticket, const double price, const double sl, const double tp, string &why);
    bool              DeleteOrder(const ulong ticket);
    bool              ModifyPosition(const ulong ticket, const double sl, const double tp);
    bool              ClosePosition(const ulong ticket);
    bool              ImproveSL(const ulong ticket, const int dir, const double newSL, const double minStep);
+   bool              SetSLTP(const ulong ticket, const int dir, const double sl, const double tp);
    bool              SetTP(const ulong ticket, const int dir, const double tp);
   };
 
@@ -444,6 +447,114 @@ bool CABOrderManager::ModifyPending(const ulong ticket, const double price, cons
    return(false);
   }
 
+//+------------------------------------------------------------------+
+//| Market buy or sell. Price 0 lets the broker fill at the market.   |
+//| Returns the position ticket, or 0. An SL/TP inside the stops      |
+//| level is omitted here and applied by the caller after the fill.   |
+//+------------------------------------------------------------------+
+ulong CABOrderManager::SendMarket(const int dir, const double vol, const double sl, const double tp, const string comment)
+  {
+   m_lastRetcode = 0;
+   if(vol <= 0.0 || (dir != 1 && dir != -1))
+      return(0);
+   if(m_risk != NULL && !m_risk.IsMarketOpen(TimeCurrent()))
+     {
+      m_lastRetcode = TRADE_RETCODE_MARKET_CLOSED;
+      return(0);
+     }
+   double bid = 0.0, ask = 0.0;
+   if(!Quote(bid, ask))
+      return(0);
+   double price = (dir > 0) ? ask : bid;
+   string why = "";
+   if(m_risk != NULL && !m_risk.CheckMargin(dir, vol, price, why))
+     {
+      AB_Log("Market order skipped: " + why);
+      m_lastRetcode = TRADE_RETCODE_NO_MONEY;
+      return(0);
+     }
+   double stops = StopsDist();
+   double useSL = sl;
+   double useTP = tp;
+   if(dir > 0)
+     {
+      if(useSL <= 0.0 || useSL > bid - stops)
+         useSL = 0.0;
+      if(useTP <= 0.0 || useTP < ask + stops)
+         useTP = 0.0;
+     }
+   else
+     {
+      if(useSL <= 0.0 || useSL < ask + stops)
+         useSL = 0.0;
+      if(useTP <= 0.0 || useTP > bid - stops)
+         useTP = 0.0;
+     }
+   if(useSL > 0.0)
+      useSL = AB_NormalizePrice(m_symbol, useSL);
+   if(useTP > 0.0)
+      useTP = AB_NormalizePrice(m_symbol, useTP);
+
+   for(int attempt = 0; attempt <= m_cfg.maxRetries; attempt++)
+     {
+      bool ok = (dir > 0) ? m_trade.Buy(vol, m_symbol, 0.0, useSL, useTP, comment)
+                          : m_trade.Sell(vol, m_symbol, 0.0, useSL, useTP, comment);
+      uint rc = m_trade.ResultRetcode();
+      ok = ok && IsSuccess(rc);
+      LogResult(StringFormat("MARKET %s %.2f SL=%s TP=%s [%s] try %d", (dir > 0 ? "BUY" : "SELL"), vol,
+                             DoubleToString(useSL, PriceDigits()), DoubleToString(useTP, PriceDigits()),
+                             comment, attempt + 1), ok);
+      if(ok)
+        {
+         ulong deal = m_trade.ResultDeal();
+         if(deal > 0 && HistoryDealSelect(deal))
+           {
+            ulong pos = (ulong)HistoryDealGetInteger(deal, DEAL_POSITION_ID);
+            if(pos > 0)
+               return(pos);
+           }
+         return(m_trade.ResultOrder());
+        }
+      if(rc == TRADE_RETCODE_INVALID_FILL && NextFilling())
+         continue;
+      if(!IsRetryable(rc))
+         return(0);
+      Sleep(m_cfg.retryDelayMs);
+     }
+   return(0);
+  }
+
+bool CABOrderManager::ClosePartial(const ulong ticket, const double volume)
+  {
+   if(!PositionSelectByTicket(ticket))
+      return(true);
+   double have = PositionGetDouble(POSITION_VOLUME);
+   if(volume >= have - 1e-8)
+      return(ClosePosition(ticket));
+   SABVolRules vol;
+   vol.vmin = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_MIN);
+   vol.vmax = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_MAX);
+   vol.vstep = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_STEP);
+   double v = AB_FloorVolume(volume, vol);
+   if(v <= 0.0 || v >= have)
+      return(ClosePosition(ticket));
+   for(int attempt = 0; attempt <= m_cfg.maxRetries; attempt++)
+     {
+      bool ok = m_trade.PositionClosePartial(ticket, v, (ulong)MathMax(0, m_cfg.deviationPoints));
+      uint rc = m_trade.ResultRetcode();
+      ok = ok && IsSuccess(rc);
+      LogResult(StringFormat("PARTIAL close #%I64u %.2f", ticket, v), ok);
+      if(ok)
+         return(true);
+      if(rc == TRADE_RETCODE_INVALID_FILL && NextFilling())
+         continue;
+      if(!IsRetryable(rc))
+         return(false);
+      Sleep(m_cfg.retryDelayMs);
+     }
+   return(false);
+  }
+
 bool CABOrderManager::DeleteOrder(const ulong ticket)
   {
    if(!OrderSelect(ticket))
@@ -544,6 +655,49 @@ bool CABOrderManager::ImproveSL(const ulong ticket, const int dir, const double 
          return(false);
      }
    return(ModifyPosition(ticket, target, curTP));
+  }
+
+//+------------------------------------------------------------------+
+//| Replace SL and TP even when the stop moves further away. Used by  |
+//| the RSI basket when a new layer changes the shared stop. Stops    |
+//| and freeze levels still apply. Break-even and the trail use       |
+//| ImproveSL, which only tightens.                                   |
+//+------------------------------------------------------------------+
+bool CABOrderManager::SetSLTP(const ulong ticket, const int dir, const double sl, const double tp)
+  {
+   if(!PositionSelectByTicket(ticket))
+      return(false);
+   double bid = 0.0, ask = 0.0;
+   if(!Quote(bid, ask))
+      return(false);
+   double curSL = PositionGetDouble(POSITION_SL);
+   double curTP = PositionGetDouble(POSITION_TP);
+   double targetSL = AB_NormalizePrice(m_symbol, sl);
+   double targetTP = (tp > 0.0) ? AB_NormalizePrice(m_symbol, tp) : curTP;
+   double stops = StopsDist();
+   double freeze = FreezeDist();
+   double pt = PointSize();
+   if(dir > 0)
+     {
+      if(targetSL >= bid - stops)
+         return(false);
+      if(targetTP > 0.0 && targetTP <= bid + stops)
+         return(false);
+      if((curSL > 0.0 && bid - curSL <= freeze) || (curTP > 0.0 && curTP - bid <= freeze))
+         return(false);
+     }
+   else
+     {
+      if(targetSL <= ask + stops)
+         return(false);
+      if(targetTP > 0.0 && targetTP >= ask - stops)
+         return(false);
+      if((curSL > 0.0 && curSL - ask <= freeze) || (curTP > 0.0 && ask - curTP <= freeze))
+         return(false);
+     }
+   if(MathAbs(curSL - targetSL) < pt * 0.5 && MathAbs(curTP - targetTP) < pt * 0.5)
+      return(true);
+   return(ModifyPosition(ticket, targetSL, targetTP));
   }
 
 //+------------------------------------------------------------------+

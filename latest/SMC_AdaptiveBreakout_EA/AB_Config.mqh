@@ -126,6 +126,31 @@ enum ENUM_AB_NEWS_TZ
    NTZ_SERVER  = 1       // Broker server time
   };
 
+enum ENUM_AB_RSI_TRIGGER
+  {
+   RSI_TRIG_BAR_CLOSE = 0, // BAR_CLOSE - closed bar only
+   RSI_TRIG_INTRABAR  = 1  // INTRABAR - live RSI after a hold
+  };
+
+enum ENUM_AB_RSI_LOT
+  {
+   RSI_LOT_FIXED  = 0,     // FIXED - lots exactly as typed
+   RSI_LOT_SCALED = 1      // RISK_SCALED - weights 1:3:9:27:81
+  };
+
+enum ENUM_AB_RSI_TP
+  {
+   RSI_TP_PER_LAYER = 0,   // PER_LAYER - 1R/1R/2R/2R/3R
+   RSI_TP_BASKET    = 1    // BASKET - close 1/3 at 1R, 1/3 at 2R, rest at 3R
+  };
+
+enum ENUM_AB_CONFLICT
+  {
+   AB_CONFLICT_HEDGE    = 0, // ALLOW_HEDGE
+   AB_CONFLICT_BLOCK    = 1, // BLOCK_OPPOSITE
+   AB_CONFLICT_BREAKOUT = 2  // PRIORITY_BREAKOUT
+  };
+
 //--- Life cycle of one side of a signal.
 enum ENUM_AB_LEG_STATE
   {
