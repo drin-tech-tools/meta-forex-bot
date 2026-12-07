@@ -154,7 +154,7 @@ bool CSLPlanner::Build(const int dir, const SSLLevelSet &lv, const double lastCl
 
    //--- 2) range width filter (avoid chop and blow-off moves)
    cat = SKIP_RANGE;
-   if(lv.rangeValid)
+   if(lv.rangeValid && lv.rangeFiltered)
      {
       double range = lv.rangeHigh - lv.rangeLow;
       if(m_cfg.minRangeATR > 0.0 && range < m_cfg.minRangeATR * atr)

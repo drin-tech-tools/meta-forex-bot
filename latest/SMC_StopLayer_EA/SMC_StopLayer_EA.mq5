@@ -78,8 +78,8 @@ input int                    InpEntryBufferPoints = 20;         // Entry offset 
 input double                 InpEntryBuffer_ATR = 0.10;         // Entry offset as ATR multiple (ATR mode)
 input bool                   InpAddSpreadToBuyStop = true;      // Add the spread to buy stops (they trigger on Ask)
 input double                 InpMinDistanceATR = 0.20;          // Skip if the level is closer than this x ATR
-input double                 InpMinRangeATR    = 0.50;          // Skip ranges narrower than this x ATR (0 = off)
-input double                 InpMaxRangeATR    = 10.0;          // Skip ranges wider than this x ATR (0 = off)
+input double                 InpMinRangeATR    = 0.50;          // Skip ranges narrower than this x ATR (0 = off, not PREV_DAY)
+input double                 InpMaxRangeATR    = 25.0;          // Skip ranges wider than this x ATR (0 = off, not PREV_DAY)
 
 input group "=== 5. Signal filters (optional) ==="
 input ENUM_SL_STRICTNESS InpSignalStrictness   = STR_BALANCED;  // Filter preset

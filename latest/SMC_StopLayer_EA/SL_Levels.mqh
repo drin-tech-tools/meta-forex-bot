@@ -89,11 +89,9 @@ bool CSLLevels::Compute(const MqlRates &r[], SSLLevelSet &out, string &why)
       case LVL_PREV_DAY:      ok = FromPrevDay(out, why);  break;
       default:                ok = FromSwings(out, why);   break;
      }
+   //--- an inverted range (swing high below swing low) has no width: levels stay usable, range filters / OPPOSITE SL do not
    if(ok && out.rangeValid && out.rangeHigh <= out.rangeLow)
-     {
-      why = "range high <= range low";
-      return(false);
-     }
+      out.rangeValid = false;
    return(ok);
   }
 
@@ -116,7 +114,7 @@ bool CSLLevels::FromSwings(SSLLevelSet &out, string &why)
    out.buyLevel  = h.price;
    out.sellValid = l.valid && !l.broken;
    out.sellLevel = l.price;
-   if(h.valid && l.valid)
+   if(h.valid && l.valid && !h.broken && !l.broken)
      {
       out.rangeValid = true;
       out.rangeHigh  = h.price;
@@ -218,6 +216,7 @@ bool CSLLevels::FromPrevDay(SSLLevelSet &out, string &why) const
    out.rangeValid = true;
    out.rangeHigh  = d[0].high;
    out.rangeLow   = d[0].low;
+   out.rangeFiltered = false;
    out.fromTime   = d[0].time;
    return(true);
   }

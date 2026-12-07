@@ -258,8 +258,9 @@ struct SSLLevelSet
    bool              rangeValid; // both sides of the range are known
    double            rangeHigh;
    double            rangeLow;
+   bool              rangeFiltered; // Min/MaxRangeATR apply (a whole previous day is no consolidation range)
    datetime          fromTime;   // where to start drawing the level lines
-   void              Reset() { buyValid = false; buyLevel = 0.0; sellValid = false; sellLevel = 0.0; rangeValid = false; rangeHigh = 0.0; rangeLow = 0.0; fromTime = 0; }
+   void              Reset() { buyValid = false; buyLevel = 0.0; sellValid = false; sellLevel = 0.0; rangeValid = false; rangeHigh = 0.0; rangeLow = 0.0; rangeFiltered = true; fromTime = 0; }
   };
 
 //--- Which optional SMC filters are active (after applying the preset).
