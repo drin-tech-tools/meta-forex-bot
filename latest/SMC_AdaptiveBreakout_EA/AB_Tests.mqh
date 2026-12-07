@@ -1,0 +1,135 @@
+//+------------------------------------------------------------------+
+//|                                                     AB_Tests.mqh |
+//|  Deterministic self-tests for the ladder math and trailing entry. |
+//|  Run from OnInit when SelfTest is on. No orders are sent.         |
+//|  Path: MQL5/Experts/SMC_AdaptiveBreakout_EA/AB_Tests.mqh          |
+//+------------------------------------------------------------------+
+#ifndef SMCAB_TESTS_MQH
+#define SMCAB_TESTS_MQH
+
+#include "AB_RiskManager.mqh"
+
+//--- One assertion. Returns 1 on failure so the caller can count them.
+int AB_Expect(const bool ok, const string name, string &report)
+  {
+   if(ok)
+     {
+      report += "PASS " + name + "\n";
+      return(0);
+     }
+   report += "FAIL " + name + "\n";
+   return(1);
+  }
+
+bool AB_Near(const double a, const double b, const double tol)
+  {
+   return(MathAbs(a - b) <= tol);
+  }
+
+bool AB_NonDecreasing(const double &lots[], const bool &on[])
+  {
+   int prev = -1;
+   for(int i = 0; i < AB_LAYERS; i++)
+     {
+      if(!on[i])
+         continue;
+      if(prev >= 0 && lots[prev] > lots[i] + 1e-8)
+         return(false);
+      prev = i;
+     }
+   return(true);
+  }
+
+//+------------------------------------------------------------------+
+//| Full self-test. Returns the number of failed checks.              |
+//+------------------------------------------------------------------+
+int AB_RunSelfTests(string &report)
+  {
+   report = "";
+   int fails = 0;
+   SABVolRules vol;
+   vol.vmin = 0.01;
+   vol.vmax = 100.0;
+   vol.vstep = 0.01;
+
+   double w[AB_LAYERS];
+   bool   on[AB_LAYERS];
+   double rpl[AB_LAYERS];
+   double lots[AB_LAYERS];
+   for(int i = 0; i < AB_LAYERS; i++)
+     {
+      w[i] = AB_LayerWeight(i);
+      on[i] = true;
+      rpl[i] = 450.0;
+     }
+
+   //--- $50k, 2% target, 5% cap, equal risk per lot: lots follow 1:2:3:4:9 and L1 is smallest
+   double risk = 0.0;
+   string why = "";
+   bool ok = AB_SizeScaled(1000.0, 2500.0, w, rpl, on, vol, lots, risk, why);
+   fails += AB_Expect(ok, "scaled 50k places a ladder", report);
+   fails += AB_Expect(AB_NonDecreasing(lots, on), "scaled 50k lots are non-decreasing", report);
+   fails += AB_Expect(lots[0] > 0.0 && lots[4] >= lots[0] * 8.0 - 1e-9, "scaled 50k keeps L5 >= 8 x L1", report);
+   fails += AB_Expect(risk > 500.0 && risk <= 1000.0 + 1e-6, "scaled 50k risk is within the 2% budget", report);
+   fails += AB_Expect(AB_Near(lots[0], 0.11, 1e-9) && AB_Near(lots[4], 1.05, 1e-9),
+                      "scaled 50k lots are 0.11 .. 1.05", report);
+
+   //--- risk per lot grows with distance; weights still dominate, so L1 stays the smallest
+   double rpl2[AB_LAYERS] = {360.0, 420.0, 480.0, 540.0, 600.0};
+   ok = AB_SizeScaled(1000.0, 2500.0, w, rpl2, on, vol, lots, risk, why);
+   fails += AB_Expect(ok && lots[0] <= lots[1] && lots[1] <= lots[2] && lots[3] <= lots[4],
+                      "wider stops do not put the biggest lot on layer 1", report);
+   fails += AB_Expect(AB_Near(lots[0], 0.09, 1e-9) && AB_Near(lots[4], 0.88, 1e-9),
+                      "scaled wider-stop lots are 0.09 .. 0.88", report);
+
+   //--- $100 account: one 0.01 lot, risk 4.50 under the $5 cap
+   ok = AB_SizeScaled(2.0, 5.0, w, rpl, on, vol, lots, risk, why);
+   fails += AB_Expect(ok && AB_Near(lots[0], 0.01, 1e-9) && lots[1] == 0.0 && lots[4] == 0.0,
+                      "100 USD account falls back to 0.01 on layer 1", report);
+   fails += AB_Expect(ok && risk <= 5.0 + 1e-6, "100 USD fallback stays under the 5% cap", report);
+
+   //--- minimum lot itself blows the cap: the side is skipped
+   double huge[AB_LAYERS] = {2000.0, 2000.0, 2000.0, 2000.0, 2000.0};
+   ok = AB_SizeScaled(2.0, 5.0, w, huge, on, vol, lots, risk, why);
+   fails += AB_Expect(!ok && StringFind(why, "minimum lot") >= 0, "oversized stop is skipped", report);
+
+   //--- a broken lot array is repaired without increasing any lot
+   double broken[AB_LAYERS] = {0.30, 0.10, 0.40, 0.05, 0.90};
+   AB_EnforceNonDecreasing(broken, on, vol);
+   fails += AB_Expect(AB_NonDecreasing(broken, on) && broken[0] <= 0.05 + 1e-9 && AB_Near(broken[4], 0.90, 1e-9),
+                      "monotonic repair only lowers earlier lots", report);
+
+   //--- fixed lots under the cap are unchanged; over the cap they scale down
+   double fixed[AB_LAYERS] = {0.10, 0.20, 0.30, 0.40, 0.90};
+   ok = AB_SizeFixed(fixed, on, rpl, vol, 2000.0, lots, risk, why);
+   fails += AB_Expect(ok && AB_Near(lots[0], 0.10, 1e-9) && AB_Near(lots[4], 0.90, 1e-9),
+                      "fixed ladder is kept when it fits the cap", report);
+
+   //--- trailing entry: initial buy stop is the closer of the level and ask+distance
+   bool placeable = false;
+   double px = AB_TrailBuy(2650.0, 2660.0, 1.8, 0.2, 0.0, 0.1, placeable);
+   fails += AB_Expect(placeable && AB_Near(px, 2651.8, 1e-6), "buy trail starts 0.6 ATR above price", report);
+
+   //--- a rally must not drag the buy stop up (that would move it away from price)
+   px = AB_TrailBuy(2655.0, 2660.0, 1.8, 0.2, 2651.8, 0.1, placeable);
+   fails += AB_Expect(placeable && AB_Near(px, 2651.8, 1e-6), "buy trail does not move away on a rally", report);
+
+   //--- a pullback moves the buy stop down, toward price
+   px = AB_TrailBuy(2648.0, 2660.0, 1.8, 0.2, 2651.8, 0.1, placeable);
+   fails += AB_Expect(placeable && AB_Near(px, 2649.8, 1e-6), "buy trail follows a pullback", report);
+
+   //--- the level caps the distance: a near level beats the 0.6 ATR trail
+   px = AB_TrailBuy(2650.0, 2650.4, 1.8, 0.2, 0.0, 0.1, placeable);
+   fails += AB_Expect(placeable && AB_Near(px, 2650.4, 1e-6), "buy trail never sits beyond the level", report);
+
+   px = AB_TrailSell(2650.0, 2640.0, 1.8, 0.2, 0.0, 0.1, placeable);
+   fails += AB_Expect(placeable && AB_Near(px, 2648.2, 1e-6), "sell trail starts 0.6 ATR below price", report);
+   px = AB_TrailSell(2645.0, 2640.0, 1.8, 0.2, 2648.2, 0.1, placeable);
+   fails += AB_Expect(placeable && AB_Near(px, 2648.2, 1e-6), "sell trail does not move away on a drop", report);
+   px = AB_TrailSell(2652.0, 2640.0, 1.8, 0.2, 2648.2, 0.1, placeable);
+   fails += AB_Expect(placeable && AB_Near(px, 2650.2, 1e-6), "sell trail follows price up", report);
+
+   return(fails);
+  }
+
+#endif // SMCAB_TESTS_MQH
