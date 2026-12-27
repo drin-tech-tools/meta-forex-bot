@@ -2,11 +2,11 @@
 
 ## Problem statement
 
-Version 1.30 banks a reversal only when a 5-minute candle closes and the open profit is still inside 17–25 pips. On 8 December 2026 the live XAUUSD M5 buy (magic 20261211, entries 0.10 at 3785.32 and 0.20 at 3786.33) reached about +$100 near 3789.30, about 40 pips on layer 1, then reversed to −$23.80 by 09:12 while the 1R target at 3791.35 was still open. The higher-timeframe panel stayed bullish the whole time. The profitable turn happened inside the open candle and after profit had left the 17–25 band, so the current rule would have held the loser. The trader runs this unattended and needs the EA to make that decision from price and volatility.
+Version 1.30 banks a reversal only when a 5-minute candle closes and the open profit is still inside 17–25 pips. On 8 December 2026 the live XAUUSD M5 buy (magic 20261211, entries 0.10 at 3785.32 and 0.20 at 3786.33) reached about +$100 near 3789.30, about 40 pips on layer 1, then reversed to −$23.80 by 09:12 while the 1R target at 3791.35 was still open. The higher-timeframe panel stayed bullish the whole time. The profitable turn happened inside the open candle and after profit had left the 17–25 band, so the current rule would have held the loser. The trader runs this unattended and needs the EA to make that decision from price and volatility. The same afternoon, version 1.20 filled signals S0001 through S0008 and then placed nothing else. `InpMaxSignalsPerDay` defaults to 8 and counts closed signals until broker midnight, so the selloff after 10:54 broker time was not traded.
 
 ## Solution
 
-Replace the v1.30 closed-candle band with one live rule. After layer 1 has reached 17 pips in favor, remember the best price. On every tick, close the whole signal when price gives back half of the current M5 ATR from that best price, clamped to 10–25 pips. On a normal gold day (ATR near $3.00, one pip = $0.10) the giveback is 15 pips, so a best price of 3789.30 closes near 3787.80, about +$55 on this basket. A new best price in favor updates the memory and leaves the 1R, 2R, and 3R targets in place. If the next two M5 candles both close without a better price, close on the first tick after that, so a tight range is banked too. Open profit may be above 25 pips, below 17 pips, or negative when the close fires. After a successful close the signal is finished and the next breakout can arm under the existing daily limit.
+Replace the v1.30 closed-candle band with one live rule. After layer 1 has reached 17 pips in favor, remember the best price. On every tick, close the whole signal when price gives back half of the current M5 ATR from that best price, clamped to 10–25 pips. On a normal gold day (ATR near $3.00, one pip = $0.10) the giveback is 15 pips, so a best price of 3789.30 closes near 3787.80, about +$55 on this basket. A new best price in favor updates the memory and leaves the 1R, 2R, and 3R targets in place. If the next two M5 candles both close without a better price, close on the first tick after that, so a tight range is banked too. Open profit may be above 25 pips, below 17 pips, or negative when the close fires. After a successful close the signal is finished and the next breakout can arm at any hour. `InpMaxSignalsPerDay` defaults to 0, which turns the daily count off. The 2% daily-loss pause and the 6% drawdown stop stay.
 
 ## User stories
 
@@ -17,6 +17,8 @@ As a trader, I can have a trade that keeps making new favorable prices stay on i
 As a trader, I can have a chop that never pulls back the full giveback close after two quiet M5 candles, so a range does not sit until 1R.
 
 As a trader, I can have the basket closed and that signal finished, so the next breakout of the same kind can arm.
+
+As a trader leaving the terminal on, I can have a ninth signal arm after eight have already filled, so the bot does not sit idle until broker midnight.
 
 ## Implementation decisions
 
@@ -34,6 +36,7 @@ The close uses the existing time-stop sequence: delete the leg's pending orders,
 
 Inputs in `SMC_AdaptiveBreakout_EA.mq5`, wired through `SABTradeConfig`:
 
+- `InpMaxSignalsPerDay` defaults to 0. The panel prints `Signals : N / off` when the cap is off. The existing `CanArm` check already ignores a cap of 0.
 - `InpUseReversalTP` stays, default true.
 - `InpReversalTPMinPips` stays as the arm threshold, default 17.
 - Remove `InpReversalTPMaxPips`, `InpReversalRangeBars`, and `InpReversalRangeATR`.
@@ -60,4 +63,4 @@ Compile `SMC_AdaptiveBreakout_EA.mq5` with Pepperstone MetaEditor until the log 
 
 ## Out of scope
 
-Version 1.11 and version 1.20 are not edited. Open tickets on magic 20261211 are not adopted or closed by v1.30. The 1R, 2R, and 3R targets, lot ladder, daily-loss flatten, and bias block stay as they are. The exit does not wait for M15, H1, or H4 to flip. The deeper-layer cancel race and duplicate same-direction entries are not part of this change.
+Version 1.11 and version 1.20 are not edited. Open tickets on magic 20261211 are not adopted or closed by v1.30. The 1R, 2R, and 3R targets, lot ladder, 2% daily-loss pause, 6% drawdown stop, and bias block stay as they are. The daily signal cap is removed in this edition. Version 1.20 keeps its cap of 8. The exit does not wait for M15, H1, or H4 to flip. The deeper-layer cancel race and duplicate same-direction entries are not part of this change.
